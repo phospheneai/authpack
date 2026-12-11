@@ -9,12 +9,12 @@ authpack convert ./train_raw ./out/train
 authpack convert ./test_raw  ./out/test
 ```
 
-## Real-only pretraining
+## One class on its own
 
-Put the files under `real/`. They get label 0, the same as in your two-class sets.
+A folder with only `real/` is valid. Its files get the same label as in your two-class sets.
 
 ```
-authpack convert ./pretrain_raw ./out/pretrain
+authpack convert ./extra_raw ./out/extra
 ```
 
 ## Resume after an interruption
@@ -39,7 +39,7 @@ sample["data"], sample["label"], sample["meta"]
 ## Combine two datasets
 
 ```
-authpack merge ./out/faceswap ./out/lipsync --out ./out/video
+authpack merge ./out/batch1 ./out/batch2 --out ./out/all
 ```
 
 ## Upload

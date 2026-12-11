@@ -23,7 +23,7 @@ def by_source(rows, root):
 
 def test_images_to_mds(images, tmp_path):
     csv = tmp_path / "meta.csv"
-    csv.write_text("path,generator,width,speaker\nFAKE/flux/a.jpg,flux,999,\nnope.jpg,x,,\n")
+    csv.write_text("path,source,width,speaker\nFAKE/phone/a.jpg,phone,999,\nnope.jpg,x,,\n")
     result = authpack.convert(images, tmp_path / "out", csv=csv, workers=2, shard_size="2kb")
     assert result.samples == 6 and result.modality == "image" and not result.errors
     assert any("match no file" in w for w in result.warnings)
@@ -31,17 +31,17 @@ def test_images_to_mds(images, tmp_path):
 
     rows = by_source(read_mds(tmp_path / "out"), images)
     assert len(list((tmp_path / "out").glob("part-*"))) > 1
-    nested = rows["FAKE/midjourney/v6/a.jpg"]
+    nested = rows["FAKE/studio/v6/a.jpg"]
     assert (nested["label"], nested["label_name"]) == (1, "fake")
-    assert nested["meta"] == {"width": 32, "height": 24, "subfolder": "midjourney/v6"}
+    assert nested["meta"] == {"width": 32, "height": 24, "subfolder": "studio/v6"}
     assert nested["ext"] == "jpg" and nested["modality"] == "image"
     assert rows["Real/b.PNG"]["label"] == 0 and rows["Real/b.PNG"]["ext"] == "png"
     # the file wins over the CSV, and empty CSV cells are left out
-    assert rows["FAKE/flux/a.jpg"]["meta"] == {
-        "generator": "flux",
+    assert rows["FAKE/phone/a.jpg"]["meta"] == {
+        "source": "phone",
         "width": 32,
         "height": 24,
-        "subfolder": "flux",
+        "subfolder": "phone",
     }
     assert len({row["id"] for row in rows.values()}) == 6
     assert authpack.verify(tmp_path / "out").ok
@@ -73,11 +73,11 @@ def test_real_only_is_label_zero(tmp_path):
 
 
 def test_custom_classes(tmp_path):
-    for i, name in enumerate(["real", "faceswap", "generated"]):
+    for i, name in enumerate(["real", "cat", "dog"]):
         make_image(tmp_path / "raw" / name / "a.jpg", i)
-    authpack.convert(tmp_path / "raw", tmp_path / "out", classes="Real,FaceSwap,Generated")
+    authpack.convert(tmp_path / "raw", tmp_path / "out", classes="Real,Cat,Dog")
     labels = {r["label_name"]: r["label"] for r in read_mds(tmp_path / "out")}
-    assert labels == {"real": 0, "faceswap": 1, "generated": 2}
+    assert labels == {"real": 0, "cat": 1, "dog": 2}
 
 
 @pytest.mark.parametrize(

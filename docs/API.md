@@ -65,8 +65,8 @@ authpack.upload(path, destination, *, resume=False, workers=8, public=False, reg
 A `path` column, relative to the input folder, plus any columns you like:
 
 ```csv
-path,generator,speaker
-fake/tts/001.wav,elevenlabs,spk01
+path,source,speaker
+fake/batch1/001.wav,studio,spk01
 ```
 
 Empty cells are left out. The class always comes from the folder, not the CSV.

@@ -1,23 +1,23 @@
 # authpack
 
-[![CI](https://github.com/phospheneai/authpack/actions/workflows/ci.yml/badge.svg)](https://github.com/phospheneai/authpack/actions/workflows/ci.yml)
+[![PyPI](https://img.shields.io/pypi/v/authpack)](https://pypi.org/project/authpack/)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue)](https://github.com/phospheneai/authpack/blob/main/LICENSE)
 
 Pack image, video and audio classification datasets into
 [MDS](https://github.com/mosaicml/streaming) (Mosaic streaming) or Parquet, from the command line
 or from Python.
 
-It was written for detection datasets, such as real against AI-generated or manipulated media.
-
 - **Folder names are the classes.** No label file needed.
-- **Original bytes are stored**, with no re-encoding, so compression traces survive.
+- **Original bytes are stored**, with no re-encoding, so nothing is lost.
 - **Parallel and resumable**, with bad files skipped and logged.
 - **Metadata travels with the data**, from your CSV and from the files themselves.
 - **Merge, verify and upload** to S3, R2, Google Cloud Storage or Hugging Face.
 
+
 [API reference](https://github.com/phospheneai/authpack/blob/main/docs/API.md) ·
 [Examples](https://github.com/phospheneai/authpack/blob/main/examples/EXAMPLE_USAGE.md) ·
 [Development](https://github.com/phospheneai/authpack/blob/main/docs/DEVELOPMENT.md)
+
 
 ## Install
 
@@ -40,8 +40,8 @@ Put each class in its own folder. Folders below that can nest to any depth.
 ```
 train_raw/
   real/  camera/001.jpg
-  fake/  midjourney/v6/002.png
-         flux/003.png
+  fake/  batch1/v2/002.png
+         batch2/003.png
 ```
 
 ```
@@ -68,24 +68,44 @@ Convert your test set the same way, as its own run.
 ## Classes and labels
 
 `real` is 0 and `fake` is 1 by default. Names ignore case. A folder holding only `real/` is valid,
-which suits real-only pretraining. For other classes, name them in label order:
+so one class can be converted by itself. For other classes, name them in label order:
 
 ```
-authpack convert ./raw ./out --classes real,faceswap,generated
+authpack convert ./raw ./out --classes cat,dog,bird
 ```
 
-## Extra metadata
+## Extra metadata (CSV)
 
-Give a CSV with a `path` column relative to the input folder, and any other columns:
+Folder names give the class, so a CSV is only needed for extra information. It has one row per file:
 
 ```csv
-path,generator,speaker
-fake/tts/001.wav,elevenlabs,spk01
+path,source,speaker
+real/batch1/001.wav,studio,spk01
+fake/batch2/002.wav,,spk02
 ```
 
 ```
 authpack convert ./raw ./out --csv meta.csv
 ```
+
+| Rule | Detail |
+|---|---|
+| `path` column | Required. The file's path relative to the input folder, with `/` |
+| Other columns | Any names, any number |
+| Encoding | UTF-8, comma-separated, with a header row |
+| Values | Stored as text. Empty cells are left out |
+| Class | Always from the folder. A `label` column doesn't change it |
+| Missing rows | Files without a row are still converted, with a warning |
+| Clashes | For values read from the file, such as `width` or `duration`, the file wins |
+
+For the first audio file above, `meta` would be:
+
+```json
+{"source": "studio", "speaker": "spk01", "subfolder": "batch1",
+ "sample_rate": 16000, "channels": 1, "codec": "pcm_s16le", "duration": 3.2}
+```
+
+## Output columns
 
 Each sample has these columns, the same in MDS and Parquet:
 
