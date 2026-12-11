@@ -7,7 +7,7 @@ from authpack.scan import ScanReport, scan
 from authpack.upload import UploadResult, upload
 from authpack.verify import VerifyReport, verify
 
-__version__ = "0.0.1"
+__version__ = "0.0.2"
 
 __all__ = [
     "AuthpackError",
