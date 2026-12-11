@@ -1,5 +1,7 @@
 # authpack
 
+<img align="right" src="https://raw.githubusercontent.com/phospheneai/authpack/main/docs/assets/made-at-authenta.png" alt="Made at Authenta" width="170">
+
 [![PyPI](https://img.shields.io/pypi/v/authpack)](https://pypi.org/project/authpack/)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue)](https://github.com/phospheneai/authpack/blob/main/LICENSE)
 
@@ -188,9 +190,3 @@ output folder when your files or settings change.
 ## License
 
 Apache-2.0
-
----
-
-<p align="center">
-  <img src="https://raw.githubusercontent.com/phospheneai/authpack/main/docs/assets/made-at-authenta.png" alt="Made at Authenta" width="240">
-</p>
