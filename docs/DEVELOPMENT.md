@@ -12,6 +12,9 @@ pytest
 The tests generate their own images, audio and video. Uploads run against `moto` and stand-ins, so
 no cloud account is used.
 
+Most tests convert inside the test process, because each worker process spends about 5 seconds
+loading PyTorch. Mark a test `@pytest.mark.processes` if it needs real workers.
+
 ## Layout
 
 | File | What it holds |

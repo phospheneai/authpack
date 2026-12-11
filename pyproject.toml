@@ -52,6 +52,7 @@ packages = ["src/authpack"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+markers = ["processes: convert with real worker processes (slow)"]
 
 [tool.ruff]
 line-length = 100

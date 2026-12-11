@@ -21,6 +21,7 @@ def by_source(rows, root):
     return {files[row["data"]]: row for row in rows}
 
 
+@pytest.mark.processes
 def test_images_to_mds(images, tmp_path):
     csv = tmp_path / "meta.csv"
     csv.write_text("path,source,width,speaker\nDOG/phone/a.jpg,phone,999,\nnope.jpg,x,,\n")
@@ -47,6 +48,7 @@ def test_images_to_mds(images, tmp_path):
     assert authpack.verify(tmp_path / "out").ok
 
 
+@pytest.mark.processes
 def test_parquet_then_mds_keeps_every_column(images, tmp_path):
     authpack.convert(images, tmp_path / "pq", to="parquet", workers=2, classes=CLASSES)
     assert authpack.verify(tmp_path / "pq").ok
@@ -115,6 +117,7 @@ def test_wrong_inputs_are_rejected(images, tmp_path):
     assert not (tmp_path / "out").exists()
 
 
+@pytest.mark.processes
 def test_bad_files_are_skipped_and_logged(images, tmp_path):
     (images / "DOG" / "broken.jpg").write_bytes(b"not a jpeg")
     (images / "DOG" / "empty.jpg").write_bytes(b"")

@@ -2,12 +2,16 @@
 
 import math
 import struct
+import sys
 import wave
+from types import SimpleNamespace
 
 import av
 import numpy as np
 import pytest
 from PIL import Image
+
+from authpack import runner
 
 CLASSES = "cat,dog"
 
@@ -42,6 +46,25 @@ def make_video(path, frames=10, fps=10, codec="mpeg4"):
                 container.mux(packet)
         for packet in stream.encode():
             container.mux(packet)
+
+
+def _run_here(function, tasks, workers, state, on_done) -> None:
+    for task in tasks:
+        function(task)
+        on_done(task)
+
+
+@pytest.fixture(autouse=True)
+def conversions_in_this_process(request, monkeypatch):
+    """Load PyTorch once, not once per conversion. Starting a worker takes about 5 seconds.
+
+    Tests marked `processes` keep real workers. Only what convert() uses is replaced, so
+    test_runner.py always runs real processes.
+    """
+    if request.node.get_closest_marker("processes"):
+        return
+    stand_in = SimpleNamespace(resolve_workers=runner.resolve_workers, run_parts=_run_here)
+    monkeypatch.setattr(sys.modules["authpack.convert"], "runner", stand_in)
 
 
 @pytest.fixture
