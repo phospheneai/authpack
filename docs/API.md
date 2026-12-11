@@ -12,13 +12,13 @@ Version 0.0.1.
 | `authpack upload OUTPUT URL` | Uploads a converted dataset |
 | `authpack verify OUTPUT` | Checks hashes, labels, metadata, ids and the sample count |
 
-Options of `convert` (`scan` takes `--csv`, `--classes` and `--modality`):
+Options of `convert` (`scan` takes `--csv`, `--classes`, which it needs, and `--modality`):
 
 | Option | Default | Meaning |
 |---|---|---|
 | `--to` | `mds` | `mds` or `parquet` |
 | `--csv` | none | Extra metadata, one row per file |
-| `--classes` | `real,fake` | Allowed class folders, in label order |
+| `--classes` | none, needed for a raw folder | Class folders, in label order |
 | `--modality` | detected | Require `image`, `video` or `audio` |
 | `--shard-size` | 100mb; video 256mb | Target size of an MDS shard or Parquet file |
 | `--resume` | off | Continue an interrupted run |
@@ -39,7 +39,7 @@ authpack.upload(path, destination, *, resume=False, workers=8, public=False, reg
                 progress=None) -> UploadResult
 ```
 
-- `ConvertResult`: `output`, `samples`, `modality`, `errors`, `warnings`, `already_complete`
+- `ConvertResult`: `output`, `samples`, `classes`, `modality`, `errors`, `warnings`, `already_complete`
 - `ScanReport`: `modality`, `counts`, `bad`, `skipped`, `warnings`
 - `VerifyReport`: `ok`, `samples`, `counts`, `problems`
 - `MergeResult`: `output`, `samples`, `modality`, `format`, `duplicates`, `warnings`
@@ -57,7 +57,7 @@ authpack.upload(path, destination, *, resume=False, workers=8, public=False, reg
 
 - One conversion takes one type. `webm` and `ogg` files are opened to see whether they hold video.
 - Hidden files are ignored. Other file types, and files outside a class folder, are skipped.
-- A folder with media in it that isn't a listed class stops the run.
+- With `--classes`, a folder with media in it that isn't listed stops the run.
 - Parquet input needs the columns below, as written by `authpack`.
 
 ### CSV
@@ -66,7 +66,7 @@ A `path` column, relative to the input folder, plus any columns you like:
 
 ```csv
 path,source,speaker
-fake/batch1/001.wav,studio,spk01
+cat/batch1/001.wav,studio,spk01
 ```
 
 Empty cells are left out. The class always comes from the folder, not the CSV.
@@ -79,7 +79,7 @@ Empty cells are left out. The class always comes from the folder, not the CSV.
 | `sha256` | Hash of `data` |
 | `data` | Original file bytes |
 | `ext`, `modality` | For example `jpg`, `image` |
-| `label`, `label_name` | For example `0`, `real` |
+| `label`, `label_name` | For example `0`, `cat` |
 | `meta` | JSON: CSV columns (as text), `subfolder`, and the values below |
 
 | Type | Read from each file |

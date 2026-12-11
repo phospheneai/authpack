@@ -8,7 +8,7 @@ app = typer.Typer(no_args_is_help=True, add_completion=False)
 SHOWN = 20  # problem files listed before the rest are summarised
 
 CsvOpt = typer.Option(None, "--csv", help="Extra metadata, with a 'path' column.")
-ClassesOpt = typer.Option(None, "--classes", help="Class names in order. [default: real,fake]")
+ClassesOpt = typer.Option(None, "--classes", help="Class names in label order, e.g. cat,dog. [needed for a raw folder]")
 ModalityOpt = typer.Option(None, "--modality", help="Require image, video or audio.")
 DatasetsArg = typer.Argument(..., help="Two or more converted datasets.")
 
@@ -90,6 +90,8 @@ def convert(
     if result.already_complete:
         typer.echo(f"already complete: {result.samples} {result.modality} samples in {output}")
     else:
+        labels = ", ".join(f"{name}={number}" for number, name in enumerate(result.classes))
+        typer.echo(f"classes: {labels}")
         typer.echo(f"done: {result.samples} {result.modality} samples in {output}")
     if result.errors:
         typer.echo(f"{len(result.errors)} bad file(s) skipped, see {output}/_errors.jsonl")

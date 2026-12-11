@@ -14,20 +14,20 @@ from PIL import Image
 
 import authpack
 from authpack import AuthpackError, media, runner
-from conftest import make_image
+from conftest import CLASSES, make_image
 
 
 def test_resume_retries_files_that_failed(tmp_path):
     for i in range(3):
-        make_image(tmp_path / "raw" / "real" / f"{i}.jpg", i)
-    locked = tmp_path / "raw" / "real" / "1.jpg"
+        make_image(tmp_path / "raw" / "cat" / f"{i}.jpg", i)
+    locked = tmp_path / "raw" / "cat" / "1.jpg"
     locked.chmod(0)
     if os.access(locked, os.R_OK):
         pytest.skip("permissions are not enforced for this user")
     with pytest.raises(AuthpackError, match="max errors"):
-        authpack.convert(tmp_path / "raw", tmp_path / "out", workers=1, max_errors=0)
+        authpack.convert(tmp_path / "raw", tmp_path / "out", workers=1, max_errors=0, classes=CLASSES)
     locked.chmod(0o644)
-    result = authpack.convert(tmp_path / "raw", tmp_path / "out", workers=1, resume=True)
+    result = authpack.convert(tmp_path / "raw", tmp_path / "out", workers=1, resume=True, classes=CLASSES)
     assert result.samples == 3 and not result.errors
     assert not (tmp_path / "out" / "_errors.jsonl").exists()
 
@@ -37,33 +37,33 @@ def test_resume_retries_files_that_failed(tmp_path):
 )
 def test_a_bad_option_writes_nothing(images, tmp_path, option):
     with pytest.raises(AuthpackError):
-        authpack.convert(images, tmp_path / "out", **option)
+        authpack.convert(images, tmp_path / "out", **option, classes=CLASSES)
     assert not (tmp_path / "out").exists()
 
 
 def test_linked_folders_are_all_read_but_loops_end(tmp_path):
     make_image(tmp_path / "shared" / "a.jpg")
-    for name in ("real", "fake"):
+    for name in ("cat", "dog"):
         (tmp_path / "raw" / name).mkdir(parents=True)
         (tmp_path / "raw" / name / "x").symlink_to(tmp_path / "shared")
     (tmp_path / "shared" / "loop").symlink_to(tmp_path / "shared")
-    assert authpack.scan(tmp_path / "raw").counts == {"real": 1, "fake": 1}
+    assert authpack.scan(tmp_path / "raw", classes=CLASSES).counts == {"cat": 1, "dog": 1}
 
 
 def test_csv_encoding_and_accents(tmp_path):
-    make_image(tmp_path / "raw" / "real" / "Jose\u0301.jpg")  # decomposed, as some disks store it
+    make_image(tmp_path / "raw" / "cat" / "Jose\u0301.jpg")  # decomposed, as some disks store it
     csv = tmp_path / "m.csv"
-    csv.write_text("path,speaker\nreal/Jos\u00e9.jpg,a\n", encoding="utf-8")
-    assert not authpack.scan(tmp_path / "raw", csv=csv).warnings
-    csv.write_bytes("path,speaker\nreal/a.jpg,Jos\u00e9\n".encode("latin-1"))
+    csv.write_text("path,speaker\ncat/Jos\u00e9.jpg,a\n", encoding="utf-8")
+    assert not authpack.scan(tmp_path / "raw", csv=csv, classes=CLASSES).warnings
+    csv.write_bytes("path,speaker\ncat/a.jpg,Jos\u00e9\n".encode("latin-1"))
     with pytest.raises(AuthpackError, match="UTF-8"):
-        authpack.scan(tmp_path / "raw", csv=csv)
+        authpack.scan(tmp_path / "raw", csv=csv, classes=CLASSES)
 
 
 def edited_parquet(tmp_path, column, value):
-    make_image(tmp_path / "raw" / "real" / "a.jpg", 1)
-    make_image(tmp_path / "raw" / "real" / "b.jpg", 2)
-    authpack.convert(tmp_path / "raw", tmp_path / "pq", to="parquet", workers=1)
+    make_image(tmp_path / "raw" / "cat" / "a.jpg", 1)
+    make_image(tmp_path / "raw" / "cat" / "b.jpg", 2)
+    authpack.convert(tmp_path / "raw", tmp_path / "pq", to="parquet", workers=1, classes=CLASSES)
     table = pq.read_table(tmp_path / "pq" / "part-00000.parquet")
     values = table.column(column).to_pylist()
     values[0] = value
@@ -74,7 +74,7 @@ def edited_parquet(tmp_path, column, value):
 
 
 def test_parquet_label_name_is_lowercased(tmp_path):
-    assert edited_parquet(tmp_path, "label_name", "Real").samples == 2
+    assert edited_parquet(tmp_path, "label_name", "Cat").samples == 2
     assert authpack.verify(tmp_path / "mds").ok
 
 
@@ -85,11 +85,11 @@ def test_a_bad_parquet_row_is_skipped(tmp_path, column, value):
 
 
 def test_a_truncated_image_is_bad(tmp_path):
-    path = tmp_path / "raw" / "real" / "a.jpg"
+    path = tmp_path / "raw" / "cat" / "a.jpg"
     path.parent.mkdir(parents=True)
     Image.effect_noise((600, 600), 90).convert("RGB").save(path)
     path.write_bytes(path.read_bytes()[: path.stat().st_size // 2])
-    assert list(authpack.scan(tmp_path / "raw").bad) == ["real/a.jpg"]
+    assert list(authpack.scan(tmp_path / "raw", classes=CLASSES).bad) == ["cat/a.jpg"]
 
 
 def test_cover_art_is_not_video():

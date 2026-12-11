@@ -7,7 +7,7 @@ Pack image, video and audio classification datasets into
 [MDS](https://github.com/mosaicml/streaming) (Mosaic streaming) or Parquet, from the command line
 or from Python.
 
-- **Folder names are the classes.** No label file needed.
+- **Folder names are the classes**, any number of them. No label file needed.
 - **Original bytes are stored**, with no re-encoding, so nothing is lost.
 - **Parallel and resumable**, with bad files skipped and logged.
 - **Metadata travels with the data**, from your CSV and from the files themselves.
@@ -39,14 +39,15 @@ Put each class in its own folder. Folders below that can nest to any depth.
 
 ```
 train_raw/
-  real/  camera/001.jpg
-  fake/  batch1/v2/002.png
+  cat/  camera/001.jpg
+  dog/  batch1/v2/002.png
          batch2/003.png
+  bird/  004.jpg
 ```
 
 ```
-authpack scan    ./train_raw               # counts and problem files, writes nothing
-authpack convert ./train_raw ./out/train   # raw folder to MDS
+authpack scan    ./train_raw --classes cat,dog,bird               # counts and problem files, writes nothing
+authpack convert ./train_raw ./out/train --classes cat,dog,bird   # raw folder to MDS
 authpack verify  ./out/train               # check the result
 ```
 
@@ -67,12 +68,22 @@ Convert your test set the same way, as its own run.
 
 ## Classes and labels
 
-`real` is 0 and `fake` is 1 by default. Names ignore case. A folder holding only `real/` is valid,
-so one class can be converted by itself. For other classes, name them in label order:
+**`--classes` is needed** for `scan` and for converting a raw folder. There is no default. List your
+class folders in label order:
 
 ```
 authpack convert ./raw ./out --classes cat,dog,bird
 ```
+
+| Folder | Label |
+|---|---|
+| `cat/` | 0 |
+| `dog/` | 1 |
+| `bird/` | 2 |
+
+Names ignore case, and a folder with media that isn't listed stops the run. A dataset may lack some
+classes: give the same list every time and each class keeps its number. Parquet input already
+records its classes, so it doesn't need the option.
 
 ## Extra metadata (CSV)
 
@@ -80,12 +91,12 @@ Folder names give the class, so a CSV is only needed for extra information. It h
 
 ```csv
 path,source,speaker
-real/batch1/001.wav,studio,spk01
-fake/batch2/002.wav,,spk02
+cat/batch1/001.wav,studio,spk01
+dog/batch2/002.wav,,spk02
 ```
 
 ```
-authpack convert ./raw ./out --csv meta.csv
+authpack convert ./raw ./out --classes cat,dog,bird --csv meta.csv
 ```
 
 | Rule | Detail |
@@ -114,7 +125,7 @@ Each sample has these columns, the same in MDS and Parquet:
 | `id`, `sha256` | Identity and integrity |
 | `data` | The original file bytes |
 | `ext`, `modality` | For example `jpg` and `image` |
-| `label`, `label_name` | For example `0` and `real` |
+| `label`, `label_name` | For example `0` and `cat` |
 | `meta` | Your CSV columns, the subfolder, and values read from the file (size, duration, fps, sample rate, codec) |
 
 ## Train from the output
@@ -148,7 +159,9 @@ Point `local` at a download folder and pass `remote="s3://..."` to stream from c
 import authpack
 
 if __name__ == "__main__":  # required: conversion starts worker processes
-    result = authpack.convert("train_raw", "out/train", csv="train.csv")
+    result = authpack.convert(
+        "train_raw", "out/train", classes="cat,dog,bird", csv="train.csv"
+    )
     print(result.samples, result.errors)
     print(authpack.verify("out/train").ok)
     authpack.upload("out/train", "s3://my-bucket/train", region="ap-south-1")
@@ -157,7 +170,7 @@ if __name__ == "__main__":  # required: conversion starts worker processes
 ## Interrupted runs
 
 ```
-authpack convert ./train_raw ./out/train --resume
+authpack convert ./train_raw ./out/train --classes cat,dog,bird --resume
 ```
 
 Finished shards are kept. `authpack` doesn't overwrite or delete a finished dataset; use a new

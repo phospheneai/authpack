@@ -5,22 +5,22 @@
 Each is its own conversion.
 
 ```
-authpack convert ./train_raw ./out/train
-authpack convert ./test_raw  ./out/test
+authpack convert ./train_raw ./out/train --classes cat,dog,bird
+authpack convert ./test_raw  ./out/test --classes cat,dog,bird
 ```
 
 ## One class on its own
 
-A folder with only `real/` is valid. Its files get the same label as in your two-class sets.
+Give the full class list, so the folder keeps the label it has in your full sets.
 
 ```
-authpack convert ./extra_raw ./out/extra
+authpack convert ./extra_raw ./out/extra --classes cat,dog,bird
 ```
 
 ## Resume after an interruption
 
 ```
-authpack convert ./train_raw ./out/train --resume
+authpack convert ./train_raw ./out/train --classes cat,dog,bird --resume
 ```
 
 ## Reading the result with Mosaic streaming

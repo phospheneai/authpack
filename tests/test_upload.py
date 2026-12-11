@@ -14,7 +14,7 @@ from moto import mock_aws
 
 import authpack
 from authpack import AuthpackError, remote
-from conftest import make_image
+from conftest import CLASSES, make_image
 
 R2_ENDPOINT = "https://testaccount.r2.cloudflarestorage.com"
 
@@ -36,9 +36,14 @@ def no_real_accounts(monkeypatch, tmp_path):
 
 def dataset(tmp_path, name="d", colors=(1, 2, 3), to="mds"):
     for color in colors:
-        make_image(tmp_path / f"{name}_raw" / "real" / f"{color}.jpg", color)
+        make_image(tmp_path / f"{name}_raw" / "cat" / f"{color}.jpg", color)
     authpack.convert(
-        tmp_path / f"{name}_raw", tmp_path / name, to=to, workers=1, shard_size="2kb"
+        tmp_path / f"{name}_raw",
+        tmp_path / name,
+        to=to,
+        classes=CLASSES,
+        workers=1,
+        shard_size="2kb",
     )
     return tmp_path / name
 

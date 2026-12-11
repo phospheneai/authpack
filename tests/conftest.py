@@ -9,6 +9,8 @@ import numpy as np
 import pytest
 from PIL import Image
 
+CLASSES = "cat,dog"
+
 
 def make_image(path, color=0, size=(32, 24)):
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -44,14 +46,14 @@ def make_video(path, frames=10, fps=10, codec="mpeg4"):
 
 @pytest.fixture
 def images(tmp_path):
-    """Three real and three fake images, nested, with mixed-case folder and file names."""
+    """Three images in each of two classes, nested, with mixed-case folder and file names."""
     root = tmp_path / "raw"
-    make_image(root / "Real" / "camera" / "2024" / "a.jpg", 1)
-    make_image(root / "Real" / "b.PNG", 2)
-    make_image(root / "real" / "c.jpg", 3)
-    make_image(root / "FAKE" / "studio" / "v6" / "a.jpg", 4)
-    make_image(root / "FAKE" / "phone" / "a.jpg", 5)
-    make_image(root / "FAKE" / "d.jpg", 6)
+    make_image(root / "Cat" / "camera" / "2024" / "a.jpg", 1)
+    make_image(root / "Cat" / "b.PNG", 2)
+    make_image(root / "cat" / "c.jpg", 3)
+    make_image(root / "DOG" / "studio" / "v6" / "a.jpg", 4)
+    make_image(root / "DOG" / "phone" / "a.jpg", 5)
+    make_image(root / "DOG" / "d.jpg", 6)
     (root / ".DS_Store").write_bytes(b"x")
     (root / "notes.txt").write_text("not media")
     return root

@@ -33,6 +33,12 @@ class RawFolder:
 
 
 def parse_classes(classes) -> tuple:
+    """Class names in label order, from "a,b,c" or a list. There is no default."""
+    if not classes:
+        raise AuthpackError(
+            "class names are needed, in label order: --classes cat,dog,bird "
+            '(in Python, classes="cat,dog,bird")'
+        )
     if isinstance(classes, str):
         classes = classes.split(",")
     names = tuple(c.strip().lower() for c in classes if c.strip())

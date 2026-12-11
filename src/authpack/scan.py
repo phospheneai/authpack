@@ -7,7 +7,6 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from authpack import media, source
-from authpack.convert import DEFAULT_CLASSES
 from authpack.worker import differs
 
 
@@ -22,7 +21,7 @@ class ScanReport:
 
 def scan(input, *, csv=None, classes=None, modality: str | None = None) -> ScanReport:
     """List class counts and problem files in a raw class folder."""
-    names = source.parse_classes(classes or DEFAULT_CLASSES)
+    names = source.parse_classes(classes)
     folder = source.scan_folder(Path(input), names, modality, csv)
 
     def check(file):

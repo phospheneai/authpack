@@ -11,7 +11,6 @@ from pathlib import Path
 from authpack import media, runner, source, writers
 from authpack.errors import AuthpackError
 
-DEFAULT_CLASSES = ("real", "fake")
 FORMATS = ("mds", "parquet")
 SHARD_SIZES = {media.IMAGE: 100 << 20, media.AUDIO: 100 << 20, media.VIDEO: 256 << 20}
 SEED = 42
@@ -25,6 +24,7 @@ class ConvertResult:
     errors: list = field(default_factory=list)  # {"path": ..., "error": ...}
     warnings: list = field(default_factory=list)
     already_complete: bool = False
+    classes: tuple = ()  # in label order
 
 
 @dataclass
@@ -63,16 +63,17 @@ def _parquet_files(path: Path) -> list:
     return []
 
 
-def _is_parquet_input(path: Path, classes: tuple) -> bool:
+def _is_parquet_input(path: Path) -> bool:
     if path.is_file():
         return path.suffix.lower() == ".parquet"
     if not _parquet_files(path):
         return False
-    return not any(p.is_dir() and p.name.lower() in classes for p in path.iterdir())
+    # class folders mean a raw folder that happens to hold a Parquet file
+    return not any(p.is_dir() and not p.name.startswith(".") for p in path.iterdir())
 
 
 def _read_raw(path: Path, classes, modality, csv) -> _Input:
-    classes = source.parse_classes(classes or DEFAULT_CLASSES)
+    classes = source.parse_classes(classes)
     folder = source.scan_folder(path, classes, modality, csv)
     items = {
         f.path: {
@@ -150,7 +151,9 @@ def _read_parquet(path: Path, classes, modality) -> _Input:
         raise AuthpackError(f"expected only {modality}, but the Parquet input holds {kind}")
     if len(stored) > 1 or (given and stored and given not in stored):
         raise AuthpackError(f"class names differ: {sorted(stored)} in the files, {given} given")
-    chosen = stored.pop() if stored else (given or DEFAULT_CLASSES)
+    chosen = stored.pop() if stored else given
+    if not chosen:
+        raise AuthpackError("these Parquet files don't record their class names; pass --classes")
     return _Input(
         kind="parquet",
         root=folder.resolve(),
@@ -262,7 +265,7 @@ def convert(
         reserve_memory = parse_size(reserve_memory, minimum=0)
     _check_output(out)
 
-    if _is_parquet_input(path, source.parse_classes(classes or DEFAULT_CLASSES)):
+    if _is_parquet_input(path):
         if to != "mds":
             raise AuthpackError("Parquet input can only be converted to mds")
         if csv:
@@ -302,7 +305,13 @@ def convert(
             if complete.exists():
                 done = json.loads(complete.read_text())
                 return ConvertResult(
-                    out, done["samples"], data.modality, done["errors"], data.warnings, True
+                    out,
+                    done["samples"],
+                    data.modality,
+                    done["errors"],
+                    data.warnings,
+                    True,
+                    data.classes,
                 )
             if not resume:
                 raise AuthpackError(
@@ -419,4 +428,4 @@ def _run(data, out, to, shard, parts, workers, reserve_memory, max_errors, progr
             "errors": errors,
         },
     )
-    return ConvertResult(out, samples, data.modality, errors, warnings)
+    return ConvertResult(out, samples, data.modality, errors, warnings, classes=data.classes)

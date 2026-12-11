@@ -5,7 +5,7 @@ from authpack import writers
 
 def test_row_groups_stay_under_the_limit(tmp_path, monkeypatch):
     monkeypatch.setattr(writers, "ROW_GROUP_BYTES", 10_000)
-    part = writers.ParquetPart(tmp_path / "a.parquet", 0, ("real", "fake"))
+    part = writers.ParquetPart(tmp_path / "a.parquet", 0, ("cat", "dog"))
     for i in range(10):
         sample = dict.fromkeys(writers.MDS_COLUMNS, "x")
         part.write({**sample, "id": str(i), "data": bytes(3000), "label": 0, "meta": {}})

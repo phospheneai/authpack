@@ -2,6 +2,7 @@ from typer.testing import CliRunner
 
 from authpack import __version__
 from authpack.cli import app
+from conftest import CLASSES
 
 runner = CliRunner()
 
@@ -13,9 +14,9 @@ def test_version():
 
 def test_scan_convert_verify(images, tmp_path):
     out = str(tmp_path / "out")
-    r = runner.invoke(app, ["scan", str(images)])
-    assert r.exit_code == 0 and "real: 3" in r.output and "notes.txt" in r.output
-    r = runner.invoke(app, ["convert", str(images), out, "--to", "PARQUET", "--workers", "1"])
+    r = runner.invoke(app, ["scan", str(images), "--classes", CLASSES])
+    assert r.exit_code == 0 and "cat: 3" in r.output and "notes.txt" in r.output
+    r = runner.invoke(app, ["convert", str(images), out, "--classes", CLASSES, "--to", "PARQUET", "--workers", "1"])
     assert r.exit_code == 0, r.output
     assert "done: 6 image samples" in r.output
     r = runner.invoke(app, ["verify", out])

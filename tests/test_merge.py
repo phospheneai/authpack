@@ -5,12 +5,13 @@ from typer.testing import CliRunner
 import authpack
 from authpack import AuthpackError
 from authpack.cli import app
-from conftest import make_image, make_wav
+from conftest import CLASSES, make_image, make_wav
 
 
 def dataset(tmp_path, name, colors, to="mds", make=make_image, ext="jpg", **options):
     for color in colors:
-        make(tmp_path / f"{name}_raw" / "real" / f"{color}.{ext}", color)
+        make(tmp_path / f"{name}_raw" / "cat" / f"{color}.{ext}", color)
+    options.setdefault("classes", CLASSES)
     authpack.convert(tmp_path / f"{name}_raw", tmp_path / name, to=to, workers=1, **options)
     return tmp_path / name
 
@@ -30,7 +31,7 @@ def test_merge_mds(tmp_path):
     assert report.ok and report.samples == 5
 
     merged = StreamingDataset(local=str(tmp_path / "ab"), shuffle=False, batch_size=1)
-    originals = {p.read_bytes() for p in tmp_path.glob("?_raw/real/*")}
+    originals = {p.read_bytes() for p in tmp_path.glob("?_raw/cat/*")}
     assert {merged[i]["data"] for i in range(merged.num_samples)} == originals
     assert not (tmp_path / "ab.merging").exists()
 
@@ -45,7 +46,7 @@ def test_merge_parquet_then_convert(tmp_path):
 
 def test_duplicates_are_kept_and_counted(tmp_path):
     a = dataset(tmp_path, "a", [1, 2])
-    b = dataset(tmp_path, "b", [1, 3])  # real/1.jpg is the same file, so the id is too
+    b = dataset(tmp_path, "b", [1, 3])  # cat/1.jpg is the same file, so the id is too
     result = authpack.merge([a, b], tmp_path / "ab")
     assert result.samples == 4 and result.duplicates == 1 and result.warnings
     assert authpack.verify(tmp_path / "ab").ok
@@ -59,7 +60,7 @@ def test_duplicates_are_kept_and_counted(tmp_path):
     [
         ({"to": "parquet"}, "format"),
         ({"make": lambda p, c: make_wav(p), "ext": "wav"}, "type"),
-        ({"classes": "fake,real"}, "class names"),
+        ({"classes": "dog,cat"}, "class names"),
     ],
 )
 def test_datasets_that_differ_are_rejected(tmp_path, options, difference):
