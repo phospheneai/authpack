@@ -1,6 +1,4 @@
-# authpack
-
-<img align="right" src="https://raw.githubusercontent.com/phospheneai/authpack/main/docs/assets/made-at-authenta.png" alt="Made at Authenta" width="170">
+# authpack <img align="right" src="https://raw.githubusercontent.com/phospheneai/authpack/main/docs/assets/made-at-authenta.png" alt="Made at Authenta" height="36">
 
 [![PyPI](https://img.shields.io/pypi/v/authpack)](https://pypi.org/project/authpack/)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue)](https://github.com/phospheneai/authpack/blob/main/LICENSE)
