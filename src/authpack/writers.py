@@ -1,0 +1,106 @@
+"""Writing one part (an MDS shard folder or a Parquet file) and merging MDS indexes."""
+
+import json
+import os
+import shutil
+from pathlib import Path
+
+MDS_COLUMNS = {
+    "id": "str",
+    "sha256": "str",
+    "data": "bytes",
+    "ext": "str",
+    "modality": "str",
+    "label": "int",
+    "label_name": "str",
+    "meta": "json",
+}
+ROW_GROUP_BYTES = 100 << 20
+SAMPLE_OVERHEAD = 1024  # rough bytes per sample for everything except the data
+
+
+def part_name(index: int, fmt: str) -> str:
+    return f"part-{index:05d}" + (".parquet" if fmt == "parquet" else "")
+
+
+def write_json(path: Path, value) -> None:
+    """Write through a temporary file, so a crash can't leave half a file behind."""
+    temporary = path.with_name(path.name + ".tmp")
+    with open(temporary, "w", encoding="utf-8") as f:
+        json.dump(value, f)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(temporary, path)
+
+
+def remove(path: Path) -> None:
+    if path.is_dir():
+        shutil.rmtree(path)
+    elif path.exists():
+        path.unlink()
+
+
+class MdsPart:
+    def __init__(self, path: Path, shard_size: int, classes: tuple):
+        from streaming import MDSWriter
+
+        self.writer = MDSWriter(
+            out=str(path), columns=MDS_COLUMNS, compression=None, size_limit=shard_size
+        )
+
+    def write(self, sample: dict) -> None:
+        self.writer.write(sample)
+
+    def close(self) -> None:
+        self.writer.finish()
+
+
+class ParquetPart:
+    def __init__(self, path: Path, shard_size: int, classes: tuple):
+        import pyarrow as pa
+        import pyarrow.parquet as pq
+
+        types = {"str": pa.string(), "bytes": pa.large_binary(), "int": pa.int64()}
+        self.schema = pa.schema(
+            [(name, types.get(kind, pa.string())) for name, kind in MDS_COLUMNS.items()],
+            metadata={"authpack.classes": json.dumps(list(classes))},
+        )
+        self.writer = pq.ParquetWriter(str(path), self.schema, compression="none")
+        self.rows, self.bytes = [], 0
+
+    def write(self, sample: dict) -> None:
+        # close the group before it passes the limit: a group slightly over the MDS shard size
+        # would turn into a full shard plus a tiny one when converted
+        size = len(sample["data"]) + SAMPLE_OVERHEAD
+        if self.bytes + size > ROW_GROUP_BYTES:
+            self._flush()
+        self.rows.append({**sample, "meta": json.dumps(sample["meta"])})
+        self.bytes += size
+
+    def _flush(self) -> None:
+        import pyarrow as pa
+
+        if self.rows:
+            self.writer.write_table(pa.Table.from_pylist(self.rows, schema=self.schema))
+            self.rows, self.bytes = [], 0
+
+    def close(self) -> None:
+        self._flush()
+        self.writer.close()
+
+
+PART_WRITERS = {"mds": MdsPart, "parquet": ParquetPart}
+
+
+def merge_mds_index(out: Path, parts: list) -> int:
+    """Write out/index.json covering every part folder. Returns the number of samples."""
+    shards = []
+    for name in parts:
+        index = json.loads((out / name / "index.json").read_text())
+        for shard in index["shards"]:
+            for key in ("raw_data", "zip_data"):
+                if shard.get(key):
+                    shard[key]["basename"] = f"{name}/{shard[key]['basename']}"
+            shards.append(shard)
+    write_json(out / "index.json", {"version": 2, "shards": shards})
+    return sum(shard["samples"] for shard in shards)

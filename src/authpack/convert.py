@@ -1,0 +1,422 @@
+"""Conversion: plan the parts, run them, and finish the dataset."""
+
+import contextlib
+import hashlib
+import json
+import random
+import re
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from authpack import media, runner, source, writers
+from authpack.errors import AuthpackError
+
+DEFAULT_CLASSES = ("real", "fake")
+FORMATS = ("mds", "parquet")
+SHARD_SIZES = {media.IMAGE: 100 << 20, media.AUDIO: 100 << 20, media.VIDEO: 256 << 20}
+SEED = 42
+
+
+@dataclass
+class ConvertResult:
+    output: Path
+    samples: int
+    modality: str
+    errors: list = field(default_factory=list)  # {"path": ..., "error": ...}
+    warnings: list = field(default_factory=list)
+    already_complete: bool = False
+
+
+@dataclass
+class _Input:
+    kind: str  # "raw" or "parquet"
+    root: Path
+    modality: str
+    classes: tuple
+    items: dict  # key -> item, including "size" and "path"
+    stamps: dict  # input file -> [size, mtime_ns]
+    metadata: str = ""  # hash of the CSV metadata
+    empty: list = field(default_factory=list)
+    warnings: list = field(default_factory=list)
+    expected: int = 0  # samples we expect, before bad files
+
+
+def parse_size(value, minimum: int = 1) -> int:
+    """'100mb', '1.5gb' or a number of bytes."""
+    if isinstance(value, int):
+        number = value
+    else:
+        match = re.fullmatch(r"\s*(\d+(?:\.\d+)?)\s*([kmgt]?)i?b?\s*", str(value).lower())
+        if not match:
+            raise AuthpackError(f"not a size: {value!r} (try 100mb or 1gb)")
+        number = int(float(match[1]) * 1024 ** " kmgt".index(match[2] or " "))
+    if number < minimum:
+        raise AuthpackError(f"size must be positive: {value!r}")
+    return number
+
+
+def _parquet_files(path: Path) -> list:
+    if path.is_file():
+        return [path] if path.suffix.lower() == ".parquet" else []
+    if path.is_dir():
+        return sorted(p for p in path.glob("*.parquet") if not p.name.startswith("."))
+    return []
+
+
+def _is_parquet_input(path: Path, classes: tuple) -> bool:
+    if path.is_file():
+        return path.suffix.lower() == ".parquet"
+    if not _parquet_files(path):
+        return False
+    return not any(p.is_dir() and p.name.lower() in classes for p in path.iterdir())
+
+
+def _read_raw(path: Path, classes, modality, csv) -> _Input:
+    classes = source.parse_classes(classes or DEFAULT_CLASSES)
+    folder = source.scan_folder(path, classes, modality, csv)
+    items = {
+        f.path: {
+            "path": f.path,
+            "size": f.size,
+            "label": f.label,
+            "label_name": f.label_name,
+            "subfolder": f.subfolder,
+            "ext": f.ext,
+            "meta": folder.csv_rows.get(f.path, {}),
+        }
+        for f in folder.files
+    }
+    warnings = list(folder.warnings)
+    unsupported = len(folder.skipped)
+    if unsupported:
+        warnings.append(f"{unsupported} file(s) skipped; run 'authpack scan' to list them")
+    rows = json.dumps(folder.csv_rows, sort_keys=True)
+    return _Input(
+        kind="raw",
+        root=folder.root.resolve(),
+        modality=folder.modality,
+        classes=classes,
+        items=items,
+        stamps={f.path: [f.size, f.mtime_ns] for f in folder.files},
+        metadata=hashlib.sha256(rows.encode()).hexdigest(),
+        empty=folder.empty,
+        warnings=warnings,
+        expected=len(items),
+    )
+
+
+def _read_parquet(path: Path, classes, modality) -> _Input:
+    import pyarrow.parquet as pq
+
+    folder = path if path.is_dir() else path.parent
+    state = path / ".authpack"
+    if state.exists() and not (state / "complete.json").exists():
+        raise AuthpackError(f"{path} is an unfinished conversion; finish it first")
+    given = source.parse_classes(classes) if classes else None
+    items, stamps, found, stored, expected = {}, {}, set(), set(), 0
+    for file in _parquet_files(path):
+        try:
+            parquet = pq.ParquetFile(file)
+            missing = set(writers.MDS_COLUMNS) - set(parquet.schema_arrow.names)
+            if missing:
+                raise AuthpackError(f"{file} lacks the column(s) {', '.join(sorted(missing))}")
+            found |= set(parquet.read(columns=["modality"]).column("modality").to_pylist())
+        except AuthpackError:
+            raise
+        except Exception as err:
+            raise AuthpackError(f"cannot read {file}: {err}") from err
+        value = (parquet.schema_arrow.metadata or {}).get(b"authpack.classes")
+        if value:
+            stored.add(tuple(json.loads(value)))
+        stat = file.stat()
+        stamps[file.name] = [stat.st_size, stat.st_mtime_ns]
+        for group in range(parquet.num_row_groups):
+            info = parquet.metadata.row_group(group)
+            key = f"{file.name}#{group}"
+            items[key] = {
+                "path": key,
+                "file": file.name,
+                "row_group": group,
+                "size": info.total_byte_size,
+            }
+            expected += info.num_rows
+    if not items:
+        raise AuthpackError(f"no rows in the Parquet input {path}")
+    if len(found) != 1:
+        kinds = ", ".join(sorted(map(str, found)))
+        raise AuthpackError(f"one conversion takes one type, but this input has {kinds}")
+    kind = found.pop()
+    if modality and kind != modality:
+        raise AuthpackError(f"expected only {modality}, but the Parquet input holds {kind}")
+    if len(stored) > 1 or (given and stored and given not in stored):
+        raise AuthpackError(f"class names differ: {sorted(stored)} in the files, {given} given")
+    chosen = stored.pop() if stored else (given or DEFAULT_CLASSES)
+    return _Input(
+        kind="parquet",
+        root=folder.resolve(),
+        modality=kind,
+        classes=chosen,
+        items=items,
+        stamps=stamps,
+        expected=expected,
+    )
+
+
+def _plan_parts(items: dict, shard_size: int) -> list:
+    """Shuffle with a fixed seed, then fill one part per shard."""
+    keys = sorted(items)
+    random.Random(SEED).shuffle(keys)
+    parts, current, total = [], [], 0
+    for key in keys:
+        size = items[key]["size"] + writers.SAMPLE_OVERHEAD
+        if current and total + size > shard_size:
+            parts.append(current)
+            current, total = [], 0
+        current.append(key)
+        total += size
+    if current:
+        parts.append(current)
+    return parts
+
+
+def _changes(old: dict, new: dict) -> str:
+    found = [
+        f"{key} was {old['settings'][key]}, now {value}"
+        for key, value in new["settings"].items()
+        if old["settings"].get(key) != value
+    ]
+    before, after = old["files"], new["files"]
+    for label, count in (
+        ("added", len(after.keys() - before.keys())),
+        ("removed", len(before.keys() - after.keys())),
+        ("modified", sum(1 for k in after.keys() & before.keys() if after[k] != before[k])),
+    ):
+        if count:
+            found.append(f"{count} input file(s) {label}")
+    if old["metadata"] != new["metadata"]:
+        found.append("the CSV metadata changed")
+    return "; ".join(found)
+
+
+def _check_output(out: Path) -> None:
+    if out.exists() and not out.is_dir():
+        raise AuthpackError(f"output is a file: {out}")
+    ours = (out / ".authpack" / "plan.json").exists()
+    if out.is_dir() and not ours and any(not p.name.startswith(".") for p in out.iterdir()):
+        raise AuthpackError(f"{out} holds files that authpack did not write; choose another")
+
+
+@contextlib.contextmanager
+def _lock(state: Path):
+    """Stop two conversions from writing into one folder (not enforced on Windows)."""
+    with open(state / "lock", "w") as f:
+        try:
+            import fcntl
+
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except ImportError:
+            pass
+        except OSError as err:
+            raise AuthpackError("another conversion is writing to this output") from err
+        yield
+
+
+def _read_done(state: Path, index: int):
+    path = state / "done" / f"{index}.json"
+    return json.loads(path.read_text()) if path.exists() else None
+
+
+def convert(
+    input,
+    output,
+    *,
+    to: str = "mds",
+    csv=None,
+    classes=None,
+    modality: str | None = None,
+    shard_size=None,
+    resume: bool = False,
+    workers: int | None = None,
+    reserve_memory=None,
+    max_errors: int = 100,
+    progress=None,
+) -> ConvertResult:
+    """Convert a raw class folder to MDS or Parquet, or Parquet to MDS.
+
+    progress, if given, is called as progress(parts_done, parts_total). Worker processes are
+    started with "spawn", so a script calling this needs an `if __name__ == "__main__":` guard.
+    """
+    path, out = Path(input), Path(output)
+    if to not in FORMATS:
+        raise AuthpackError(f"output format must be mds or parquet: {to!r}")
+    if not path.exists():
+        raise AuthpackError(f"input not found: {path}")
+    inside, outside = out.resolve(), path.resolve()
+    if inside == outside or outside in inside.parents or inside in outside.parents:
+        raise AuthpackError("input and output must not contain each other")
+    if workers is not None and workers < 1:
+        raise AuthpackError("workers must be at least 1")
+    if max_errors < 0:
+        raise AuthpackError("max errors cannot be negative")
+    if reserve_memory is not None:
+        reserve_memory = parse_size(reserve_memory, minimum=0)
+    _check_output(out)
+
+    if _is_parquet_input(path, source.parse_classes(classes or DEFAULT_CLASSES)):
+        if to != "mds":
+            raise AuthpackError("Parquet input can only be converted to mds")
+        if csv:
+            raise AuthpackError("--csv only applies to a raw folder")
+        data = _read_parquet(path, classes, modality)
+    else:
+        data = _read_raw(path, classes, modality, csv)
+    shard = parse_size(shard_size) if shard_size is not None else SHARD_SIZES[data.modality]
+    if len(data.empty) > max_errors:
+        raise AuthpackError(f"{len(data.empty)} empty files, more than max errors ({max_errors})")
+
+    plan = {
+        "settings": {
+            "to": to,
+            "classes": list(data.classes),
+            "modality": data.modality,
+            "shard_size": shard,
+            "input": data.kind,
+        },
+        "files": data.stamps,
+        "metadata": data.metadata,
+        "empty": data.empty,
+    }
+    state = out / ".authpack"
+    state.mkdir(parents=True, exist_ok=True)
+    with _lock(state):
+        plan_file = state / "plan.json"
+        if plan_file.exists():
+            saved = json.loads(plan_file.read_text())
+            difference = _changes(saved, plan)
+            if difference or saved["empty"] != plan["empty"]:
+                raise AuthpackError(
+                    f"the input or settings changed since {out} was written "
+                    f"({difference or 'empty files differ'}). Use a new output folder."
+                )
+            complete = state / "complete.json"
+            if complete.exists():
+                done = json.loads(complete.read_text())
+                return ConvertResult(
+                    out, done["samples"], data.modality, done["errors"], data.warnings, True
+                )
+            if not resume:
+                raise AuthpackError(
+                    f"{out} holds an interrupted conversion. Add --resume to continue it, "
+                    "or use a new output folder."
+                )
+            parts = saved["parts"]
+        else:
+            parts = _plan_parts(data.items, shard)
+            writers.write_json(plan_file, {**plan, "parts": parts})
+        return _run(data, out, to, shard, parts, workers, reserve_memory, max_errors, progress)
+
+
+def _run(data, out, to, shard, parts, workers, reserve_memory, max_errors, progress):
+    state = out / ".authpack"
+    (state / "done").mkdir(exist_ok=True)
+    (state / "current").mkdir(exist_ok=True)
+
+    finished = {i: _read_done(state, i) for i in range(len(parts))}
+    # a part with bad files is redone on --resume, in case the problem was temporary
+    finished = {i: done for i, done in finished.items() if done and not done["errors"]}
+    empty = [{"path": p, "error": "empty file"} for p in data.empty]
+    bad = len(empty) + sum(len(d["errors"]) for d in finished.values())
+
+    def log_errors() -> list:
+        errors = empty + [e for i in sorted(finished) for e in finished[i]["errors"]]
+        log = out / "_errors.jsonl"
+        if errors:
+            log.write_text("".join(json.dumps(e) + "\n" for e in errors), encoding="utf-8")
+        else:
+            writers.remove(log)
+        return errors
+
+    def check_limit() -> None:
+        if bad > max_errors:
+            log_errors()
+            raise AuthpackError(
+                f"stopped: {bad} bad files, more than max errors ({max_errors}). "
+                f"See {out / '_errors.jsonl'}, then run with --resume and a higher --max-errors."
+            )
+
+    def on_done(task: dict) -> None:
+        nonlocal bad
+        finished[task["index"]] = _read_done(state, task["index"])
+        bad += len(finished[task["index"]]["errors"])
+        check_limit()
+        if progress:
+            progress(len(finished), len(parts))
+
+    check_limit()
+    tasks = [
+        {
+            "index": i,
+            "kind": data.kind,
+            "root": str(data.root),
+            "out": str(out.resolve()),
+            "to": to,
+            "classes": list(data.classes),
+            "modality": data.modality,
+            "shard_size": shard,
+            "items": [data.items[key] for key in keys],
+            "skip": [],
+        }
+        for i, keys in enumerate(parts)
+        if i not in finished
+    ]
+    if tasks:
+        from authpack.worker import convert_part
+
+        largest = max(item["size"] for item in data.items.values())
+        count = runner.resolve_workers(
+            workers,
+            reserve_memory,
+            shard,
+            largest,
+            len(tasks),
+            to,
+        )
+        try:
+            runner.run_parts(convert_part, tasks, count, state, on_done)
+        except OSError as err:
+            raise AuthpackError(
+                f"stopped while writing: {err}. Fix the problem, then run with --resume."
+            ) from err
+
+    names = [finished[i]["part"] for i in sorted(finished) if finished[i]["part"]]
+    samples = sum(len(d["samples"]) for d in finished.values())
+    errors = log_errors()
+    if not samples:
+        raise AuthpackError(f"no file could be converted. See {out / '_errors.jsonl'}")
+    if to == "mds":
+        written = writers.merge_mds_index(out, names)
+    else:
+        import pyarrow.parquet as pq
+
+        written = sum(pq.ParquetFile(out / name).metadata.num_rows for name in names)
+    skipped_rows = len(errors) - len(empty)
+    if written != samples or (data.kind == "raw" and samples + skipped_rows != data.expected):
+        raise AuthpackError(f"count mismatch: expected {data.expected}, wrote {written}")
+
+    warnings = list(data.warnings)
+    conflicts = [c for d in finished.values() for c in d["conflicts"]]
+    if conflicts:
+        warnings.append(
+            f"{len(conflicts)} CSV value(s) differ from the file, which wins, e.g. {conflicts[0]}"
+        )
+    writers.write_json(
+        state / "complete.json",
+        {
+            "samples": samples,
+            "classes": list(data.classes),
+            "modality": data.modality,
+            "format": to,
+            "errors": errors,
+        },
+    )
+    return ConvertResult(out, samples, data.modality, errors, warnings)

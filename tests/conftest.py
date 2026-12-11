@@ -1,0 +1,57 @@
+"""Small real media files, generated on the fly."""
+
+import math
+import struct
+import wave
+
+import av
+import numpy as np
+import pytest
+from PIL import Image
+
+
+def make_image(path, color=0, size=(32, 24)):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    Image.new("RGB", size, (color * 40 % 256, 80, 120)).save(path)
+
+
+def make_wav(path, seconds=0.5, rate=8000, pitch=440):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with wave.open(str(path), "wb") as f:
+        f.setnchannels(1)
+        f.setsampwidth(2)
+        f.setframerate(rate)
+        f.writeframes(
+            b"".join(
+                struct.pack("<h", int(8000 * math.sin(2 * math.pi * pitch * i / rate)))
+                for i in range(int(seconds * rate))
+            )
+        )
+
+
+def make_video(path, frames=10, fps=10, codec="mpeg4"):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with av.open(str(path), "w") as container:
+        stream = container.add_stream(codec, rate=fps)
+        stream.width, stream.height, stream.pix_fmt = 64, 48, "yuv420p"
+        for i in range(frames):
+            picture = np.full((48, 64, 3), i * 20 % 256, dtype=np.uint8)
+            for packet in stream.encode(av.VideoFrame.from_ndarray(picture, format="rgb24")):
+                container.mux(packet)
+        for packet in stream.encode():
+            container.mux(packet)
+
+
+@pytest.fixture
+def images(tmp_path):
+    """Three real and three fake images, nested, with mixed-case folder and file names."""
+    root = tmp_path / "raw"
+    make_image(root / "Real" / "camera" / "2024" / "a.jpg", 1)
+    make_image(root / "Real" / "b.PNG", 2)
+    make_image(root / "real" / "c.jpg", 3)
+    make_image(root / "FAKE" / "midjourney" / "v6" / "a.jpg", 4)
+    make_image(root / "FAKE" / "flux" / "a.jpg", 5)
+    make_image(root / "FAKE" / "d.jpg", 6)
+    (root / ".DS_Store").write_bytes(b"x")
+    (root / "notes.txt").write_text("not media")
+    return root
