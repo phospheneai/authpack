@@ -60,7 +60,8 @@ Convert your test set the same way, as its own run.
 | `authpack scan INPUT` | Class counts, and broken or skipped files |
 | `authpack convert INPUT OUTPUT` | Raw folder to MDS or Parquet, or Parquet to MDS |
 | `authpack verify OUTPUT` | Reads every sample back and checks it |
-| `authpack merge A B --out C` | Combines converted datasets |
+| `authpack merge A B --out C` | Combines converted datasets into a new folder |
+| `authpack merge A B --index-only` | Combines MDS datasets without copying them |
 | `authpack upload OUTPUT URL` | Uploads to `s3://`, `r2://`, `gs://` or `hf://` |
 
 `authpack COMMAND --help` lists the options. The
@@ -152,6 +153,18 @@ loader = DataLoader(Images(local="out/train", shuffle=True, batch_size=32), batc
 ```
 
 Point `local` at a download folder and pass `remote="s3://..."` to stream from cloud storage.
+
+## Merge large datasets without copying
+
+A normal merge copies everything, which needs as much free space again. For MDS, `--index-only`
+writes a single index over the datasets where they are:
+
+```
+authpack merge ./data/a ./data/b --index-only
+```
+
+Then use `data/` as one dataset, locally or in a bucket. It depends on `a/` and `b/` staying where
+they are. [Details](https://github.com/phospheneai/authpack/blob/main/docs/API.md#without-copying---index-only)
 
 ## From Python
 

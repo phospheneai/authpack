@@ -6,6 +6,7 @@ from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from authpack import writers
 from authpack.errors import AuthpackError
 
 
@@ -26,13 +27,15 @@ def _mds_samples(out: Path, problems: list):
     try:
         shards = json.loads((out / "index.json").read_text())["shards"]
         names = [shard["raw_data"]["basename"] for shard in shards]
-    except (ValueError, KeyError, TypeError) as err:
+    except (OSError, ValueError, KeyError, TypeError) as err:
         raise AuthpackError(f"{out / 'index.json'} is damaged: {err}") from err
     for name, shard in zip(names, shards, strict=True):
         try:
-            if (out / name).stat().st_size != shard["raw_data"]["bytes"]:
+            path = writers.raw_shard_path(out, shard)
+            if path.stat().st_size != shard["raw_data"]["bytes"]:
                 raise ValueError("wrong file size")
             reader = reader_from_json(str(out), None, shard)
+            reader.validate(allow_unsafe_types=False)
             for i in range(shard["samples"]):
                 yield f"{name}:{i}", reader.get_item(i)
         except Exception as err:
@@ -45,12 +48,12 @@ def _parquet_samples(files: list, problems: list):
     for file in files:
         try:
             number = 0
-            parquet = pq.ParquetFile(file)
-            for group in range(parquet.num_row_groups):
-                for row in parquet.read_row_group(group).to_pylist():
-                    row["meta"] = json.loads(row["meta"])
-                    yield f"{file.name}:{number}", row
-                    number += 1
+            with pq.ParquetFile(file) as parquet:
+                for group in range(parquet.num_row_groups):
+                    for row in parquet.read_row_group(group).to_pylist():
+                        row["meta"] = json.loads(row["meta"])
+                        yield f"{file.name}:{number}", row
+                        number += 1
         except Exception as err:
             problems.append(f"{file.name}: {type(err).__name__}: {err}")
 
@@ -67,7 +70,7 @@ def verify(output) -> VerifyReport:
     files = sorted(out.glob("*.parquet")) if out.is_dir() else [out]
     if (out / "index.json").exists():
         samples = _mds_samples(out, problems)
-    elif files and all(f.is_file() and f.suffix == ".parquet" for f in files):
+    elif files and all(f.is_file() and f.suffix.lower() == ".parquet" for f in files):
         samples = _parquet_samples(files, problems)
     else:
         raise AuthpackError(f"no MDS or Parquet dataset at {out}")

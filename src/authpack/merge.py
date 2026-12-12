@@ -2,6 +2,7 @@
 
 import json
 import shutil
+import tempfile
 from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -46,7 +47,7 @@ def load_dataset(path: Path) -> _Dataset:
         ]
         if info["format"] == "mds":
             shards = json.loads((path / "index.json").read_text())["shards"]
-            files = [(path / shard["raw_data"]["basename"], shard) for shard in shards]
+            files = [(writers.raw_shard_path(path, shard), shard) for shard in shards]
         else:
             files = [(file, None) for file in sorted(path.glob("*.parquet"))]
     except (OSError, ValueError, KeyError, TypeError) as err:
@@ -78,7 +79,9 @@ def _check_paths(inputs: list, out: Path) -> None:
     for path in resolved:
         if target == path or path in target.parents or target in path.parents:
             raise AuthpackError("the output and an input must not contain each other")
-    if out.exists() and (not out.is_dir() or any(p.name != ".DS_Store" for p in out.iterdir())):
+    if out.is_symlink() or (
+        out.exists() and (not out.is_dir() or any(p.name != ".DS_Store" for p in out.iterdir()))
+    ):
         raise AuthpackError(f"{out} already exists and isn't empty; choose a new folder")
 
 
@@ -99,25 +102,59 @@ def _copy_files(datasets: list, temporary: Path, fmt: str) -> list:
     return shards
 
 
-def merge(inputs, output) -> MergeResult:
-    """Merge two or more finished datasets of the same format, type and classes into a new one.
+def _common_parent(paths: list) -> Path:
+    parents = {path.resolve().parent for path in paths}
+    if len(parents) != 1:
+        raise AuthpackError(
+            "these datasets don't share a parent folder; pass --out with a folder that holds them all"
+        )
+    return parents.pop()
 
-    The inputs are not changed. Files that appear more than once are kept and counted.
-    """
-    paths, out = [Path(p) for p in inputs], Path(output)
-    if len(paths) < 2:
-        raise AuthpackError("merge needs at least two datasets")
-    for path in paths:
-        if not path.is_dir():
-            raise AuthpackError(f"dataset not found: {path}")
-    _check_paths(paths, out)
-    datasets = [load_dataset(path) for path in paths]
-    _check_compatible(datasets)
 
-    fmt = datasets[0].info["format"]
-    samples = [sample for dataset in datasets for sample in dataset.samples]
-    duplicates = sum(count - 1 for count in Counter(sha for _, sha in samples).values())
+def _check_index_paths(inputs: list, out: Path) -> None:
+    """The datasets stay where they are, so each must be inside the folder that gets the index."""
+    resolved = [path.resolve() for path in inputs]
+    if len(set(resolved)) != len(resolved):
+        raise AuthpackError("the same dataset is listed twice")
+    if not out.is_dir():
+        raise AuthpackError(f"--out must be an existing folder that holds the datasets: {out}")
+    target = out.resolve()
+    for path in resolved:
+        if target not in path.parents:
+            raise AuthpackError(f"with --index-only, {path} must be inside {target}")
+        if any(other in path.parents for other in resolved):
+            raise AuthpackError(f"{path} is inside another dataset in the list")
+    state = target / ".authpack"
+    unfinished = (state / "index-only").exists() and not (state / "complete.json").exists()
+    if not unfinished and (state.exists() or (target / "index.json").exists()):
+        raise AuthpackError(
+            f"{out} already has a dataset. To make the index again, delete its index.json "
+            "and .authpack first"
+        )
 
+
+def _write_index(datasets: list, out: Path, samples: list, info: dict) -> None:
+    """Write an index over the datasets where they are. No data file is copied or changed."""
+    target = out.resolve()
+    shards = []
+    for dataset in datasets:
+        prefix = dataset.path.resolve().relative_to(target).as_posix()
+        for _, shard in dataset.files:
+            raw = shard["raw_data"]
+            shards.append({**shard, "raw_data": {**raw, "basename": f"{prefix}/{raw['basename']}"}})
+    state = target / ".authpack"
+    (state / "done").mkdir(parents=True, exist_ok=True)
+    (state / "index-only").touch()
+    writers.write_json(state / "done" / "0.json", {"samples": samples})
+    writers.write_json(target / "index.json", {"version": 2, "shards": shards})
+    writers.write_json(state / "complete.json", info)  # last: marks the merge as finished
+
+
+def _copy_dataset(
+    datasets: list, paths: list, out: Path, samples: list, info: dict
+) -> None:
+    """Copy every data file into a new folder."""
+    fmt = info["format"]
     out.parent.mkdir(parents=True, exist_ok=True)
     needed = sum(file.stat().st_size for dataset in datasets for file, _ in dataset.files)
     free = shutil.disk_usage(out.parent).free
@@ -125,19 +162,55 @@ def merge(inputs, output) -> MergeResult:
         raise AuthpackError(
             f"not enough disk space: {needed / 1024**3:.1f} GB needed, {free / 1024**3:.1f} GB free"
         )
+    # Each merge owns its staging directory. Rename the completed dataset on the same filesystem.
+    with tempfile.TemporaryDirectory(prefix=".authpack-merge-", dir=out.parent) as staging:
+        temporary = Path(staging) / "dataset"
+        state = temporary / ".authpack"
+        (state / "done").mkdir(parents=True)
+        shards = _copy_files(datasets, temporary, fmt)
+        if fmt == "mds":
+            writers.write_json(temporary / "index.json", {"version": 2, "shards": shards})
+        writers.write_json(state / "done" / "0.json", {"samples": samples})
+        writers.write_json(state / "complete.json", info)
+        _check_paths(paths, out)
+        try:
+            if out.exists():
+                (out / ".DS_Store").unlink(missing_ok=True)
+                out.rmdir()
+            temporary.rename(out)
+        except OSError as err:
+            raise AuthpackError(f"cannot publish the merged dataset at {out}: {err}") from err
 
-    # build beside the output and rename at the end, so a stopped merge never looks finished
-    temporary = out.with_name(out.name + ".merging")
-    if temporary.exists():
-        if not (temporary / ".authpack").is_dir():
-            raise AuthpackError(f"{temporary} exists and authpack did not write it")
-        shutil.rmtree(temporary)
-    state = temporary / ".authpack"
-    (state / "done").mkdir(parents=True)
-    shards = _copy_files(datasets, temporary, fmt)
-    if fmt == "mds":
-        writers.write_json(temporary / "index.json", {"version": 2, "shards": shards})
-    writers.write_json(state / "done" / "0.json", {"samples": samples})
+
+def merge(inputs, output=None, *, index_only: bool = False) -> MergeResult:
+    """Merge two or more finished datasets of the same format, type and classes into a new one.
+
+    The inputs are not changed. Files that appear more than once are kept and counted.
+
+    With index_only (MDS only) nothing is copied: an index is written into output, a folder that
+    holds the inputs (their common parent by default). The result depends on the inputs staying put.
+    """
+    paths = [Path(p) for p in inputs]
+    if len(paths) < 2:
+        raise AuthpackError("merge needs at least two datasets")
+    for path in paths:
+        if not path.is_dir():
+            raise AuthpackError(f"dataset not found: {path}")
+    if index_only:
+        out = Path(output) if output is not None else _common_parent(paths)
+        _check_index_paths(paths, out)
+    elif output is None:
+        raise AuthpackError("merge needs an output folder (--out), or use --index-only")
+    else:
+        out = Path(output)
+        _check_paths(paths, out)
+    datasets = [load_dataset(path) for path in paths]
+    _check_compatible(datasets)
+
+    fmt = datasets[0].info["format"]
+    samples = [sample for dataset in datasets for sample in dataset.samples]
+    duplicates = sum(count - 1 for count in Counter(sha for _, sha in samples).values())
+
     info = {
         "samples": len(samples),
         "classes": datasets[0].info["classes"],
@@ -146,11 +219,14 @@ def merge(inputs, output) -> MergeResult:
         "errors": [],
         "merged_from": [path.resolve().name for path in paths],
     }
-    writers.write_json(state / "complete.json", info)
-    if out.exists():
-        (out / ".DS_Store").unlink(missing_ok=True)
-        out.rmdir()
-    temporary.rename(out)
+    if not index_only:
+        _copy_dataset(datasets, paths, out, samples, info)
+    elif fmt != "mds":
+        raise AuthpackError(
+            "--index-only is for MDS. Parquet needs no index: give your reader both folders"
+        )
+    else:
+        _write_index(datasets, out, samples, {**info, "index_only": True})
 
     warnings = []
     if duplicates:

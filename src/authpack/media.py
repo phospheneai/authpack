@@ -27,8 +27,13 @@ def _open_target(source):
 
 
 def _video_streams(container):
-    # an attached picture is cover art, not video
-    return [s for s in container.streams.video if not int(s.disposition) & ATTACHED_PIC]
+    streams = []
+    for stream in container.streams.video:
+        disposition = stream.disposition
+        # Attached pictures carry the cover art.
+        if not getattr(disposition, "value", disposition) & ATTACHED_PIC:
+            streams.append(stream)
+    return streams
 
 
 def detect_modality(path: str, source) -> str:

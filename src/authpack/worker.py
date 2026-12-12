@@ -64,7 +64,8 @@ def _parquet_samples(task: dict, mark, errors: list):
             continue
         mark(key)
         try:
-            rows = pq.ParquetFile(path).read_row_group(group).to_pylist()
+            with pq.ParquetFile(path) as parquet:
+                rows = parquet.read_row_group(group).to_pylist()
         except MemoryError:
             raise
         except Exception as err:
@@ -102,6 +103,8 @@ def convert_part(task: dict) -> None:
     state = out / ".authpack"
     name = writers.part_name(task["index"], task["to"])
     final, temporary = out / name, out / (name + ".tmp")
+    record = state / "done" / f"{task['index']}.json"
+    record.unlink(missing_ok=True)
     writers.remove(temporary)
     writers.remove(final)  # left by a run that stopped before recording it as done
 
@@ -129,7 +132,7 @@ def convert_part(task: dict) -> None:
         os.replace(temporary, final)
 
     writers.write_json(
-        state / "done" / f"{task['index']}.json",
+        record,
         {
             "part": name if writer is not None else None,
             "samples": samples,

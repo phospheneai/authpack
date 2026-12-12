@@ -179,6 +179,24 @@ def test_other_peoples_files_are_left_alone(images, tmp_path):
     assert [p.name for p in out.iterdir()] == ["mine.txt"]
 
 
+@pytest.mark.parametrize("fmt", ["mds", "parquet"])
+@pytest.mark.parametrize("missing", [True, False], ids=["missing", "truncated"])
+def test_resume_rebuilds_an_incomplete_artifact(images, tmp_path, fmt, missing):
+    out = tmp_path / "out"
+    options = {"to": fmt, "workers": 1, "classes": CLASSES}
+    authpack.convert(images, out, **options)
+    (out / ".authpack" / "complete.json").unlink()
+    artifact = (
+        out / "part-00000" / "shard.00000.mds" if fmt == "mds" else out / "part-00000.parquet"
+    )
+    if missing:
+        artifact.unlink()
+    else:
+        artifact.write_bytes(b"truncated")
+    assert authpack.convert(images, out, resume=True, **options).samples == 6
+    assert artifact.is_file() and authpack.verify(out).ok
+
+
 def test_verify_finds_damage(images, tmp_path):
     authpack.convert(images, tmp_path / "out", workers=1, classes=CLASSES)
     shard = tmp_path / "out" / "part-00000" / "shard.00000.mds"
@@ -188,6 +206,19 @@ def test_verify_finds_damage(images, tmp_path):
     shard.write_bytes(bytes(content))
     report = authpack.verify(tmp_path / "out")
     assert not report.ok and any("sha256" in p for p in report.problems)
+
+
+def test_verify_rejects_unsafe_mds_encoding(images, tmp_path):
+    out = tmp_path / "out"
+    authpack.convert(images, out, workers=1, classes=CLASSES)
+    index_file = out / "index.json"
+    index = json.loads(index_file.read_text())
+    shard = index["shards"][0]
+    shard["column_encodings"][shard["column_names"].index("data")] = "pkl"
+    index_file.write_text(json.dumps(index))
+
+    report = authpack.verify(out)
+    assert not report.ok and any("unsafe type" in problem for problem in report.problems)
 
 
 def test_class_names_are_needed(images, tmp_path):

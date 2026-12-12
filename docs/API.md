@@ -9,6 +9,7 @@ Version 0.0.1.
 | `authpack convert INPUT OUTPUT` | Raw folder to MDS or Parquet, or Parquet to MDS |
 | `authpack scan INPUT` | Class counts and problem files; writes nothing |
 | `authpack merge A B ... --out C` | Combines converted datasets into a new one |
+| `authpack merge A B ... --index-only` | Combines MDS datasets without copying them |
 | `authpack upload OUTPUT URL` | Uploads a converted dataset |
 | `authpack verify OUTPUT` | Checks hashes, labels, metadata, ids and the sample count |
 
@@ -34,7 +35,7 @@ authpack.convert(input, output, *, to="mds", csv=None, classes=None, modality=No
                  max_errors=100, progress=None) -> ConvertResult
 authpack.scan(input, *, csv=None, classes=None, modality=None) -> ScanReport
 authpack.verify(output) -> VerifyReport
-authpack.merge([a, b, ...], output) -> MergeResult
+authpack.merge([a, b, ...], output=None, *, index_only=False) -> MergeResult
 authpack.upload(path, destination, *, resume=False, workers=8, public=False, region=None,
                 progress=None) -> UploadResult
 ```
@@ -123,7 +124,32 @@ authpack merge ./out/a ./out/b --out ./out/combined
 - The inputs are not changed. The output must be new or empty.
 - Files with the same content are kept and counted in a warning.
 - Shards are not reshuffled, so shuffle in your training loader.
-- An interrupted merge leaves `<out>.merging`; run the same command again.
+- Run the same command to retry an interrupted merge. A process killed during a merge may leave
+  a hidden `.authpack-merge-*` staging folder beside the output.
+
+### Without copying: `--index-only`
+
+For large MDS datasets, keep them where they are and write one index over them:
+
+```
+authpack merge ./data/a ./data/b --index-only
+```
+
+```
+data/
+  index.json    # new: lists the shards in a/ and b/
+  .authpack/    # new: records used by verify, upload and merge
+  a/            # unchanged
+  b/            # unchanged
+```
+
+- The index goes in the datasets' common parent folder, or in `--out` if that folder holds them all.
+- It takes almost no extra space and copies no data.
+- **The combined dataset depends on `a/` and `b/`.** Moving, deleting or reconverting either breaks it.
+- `verify`, `upload` and a later `merge` work on `data/`. Upload sends the shards from `a/` and `b/`.
+- It refuses a folder that already has an `index.json` or `.authpack`. To include a new dataset,
+  delete both from `data/` and run it again with the full list.
+- MDS only. For Parquet, give your reader both folders.
 
 ## Upload
 

@@ -42,6 +42,12 @@ sample["data"], sample["label"], sample["meta"]
 authpack merge ./out/batch1 ./out/batch2 --out ./out/all
 ```
 
+For large MDS datasets, combine them without copying. The index is written into `./out`:
+
+```
+authpack merge ./out/batch1 ./out/batch2 --index-only
+```
+
 ## Upload
 
 ```

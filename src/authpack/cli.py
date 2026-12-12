@@ -123,11 +123,16 @@ def scan(
 @app.command()
 def merge(
     inputs: list[str] = DatasetsArg,
-    out: str = typer.Option(..., "--out", help="New folder for the merged dataset."),
+    out: str = typer.Option(
+        None, "--out", help="New folder for the copy. With --index-only, the folder holding them."
+    ),
+    index_only: bool = typer.Option(
+        False, "--index-only", help="MDS: write an index over the datasets, copying nothing."
+    ),
 ):
     """Combine converted datasets into one. The inputs are not changed."""
     try:
-        result = authpack.merge(inputs, out)
+        result = authpack.merge(inputs, out, index_only=index_only)
     except (authpack.AuthpackError, OSError) as err:
         _fail(err)
     except KeyboardInterrupt:
@@ -135,7 +140,7 @@ def merge(
         raise typer.Exit(130) from None
     for warning in result.warnings:
         typer.echo(f"warning: {warning}", err=True)
-    typer.echo(f"done: {result.samples} {result.modality} samples in {out}")
+    typer.echo(f"done: {result.samples} {result.modality} samples in {result.output}")
 
 
 @app.command()

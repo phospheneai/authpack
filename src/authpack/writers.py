@@ -23,6 +23,22 @@ def part_name(index: int, fmt: str) -> str:
     return f"part-{index:05d}" + (".parquet" if fmt == "parquet" else "")
 
 
+def raw_shard_path(root: Path, shard: dict) -> Path:
+    """Return a shard path after checking that it stays inside the dataset."""
+    name = shard["raw_data"]["basename"]
+    if (
+        not isinstance(name, str)
+        or "\\" in name
+        or any(part in {"", ".", ".."} for part in name.split("/"))
+    ):
+        raise ValueError(f"invalid shard path: {name!r}")
+    relative = Path(name)
+    path = root / relative
+    if relative.drive or not path.resolve().is_relative_to(root.resolve()):
+        raise ValueError(f"shard path points outside the dataset: {name!r}")
+    return path
+
+
 def write_json(path: Path, value) -> None:
     """Write through a temporary file, so a crash can't leave half a file behind."""
     temporary = path.with_name(path.name + ".tmp")

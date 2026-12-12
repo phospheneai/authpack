@@ -4,6 +4,7 @@ import os
 import subprocess
 import sys
 import time
+from enum import Flag
 from types import SimpleNamespace
 
 import psutil
@@ -84,6 +85,32 @@ def test_a_bad_parquet_row_is_skipped(tmp_path, column, value):
     assert result.samples == 1 and len(result.errors) == 1
 
 
+@pytest.mark.parametrize(
+    "metadata,modality,message",
+    [
+        (b'{"cat": 0}', "image", "authpack.classes"),
+        (b"bad json", "image", "cannot read"),
+        (b'["cat"]', "other", "unsupported Parquet modalities"),
+    ],
+)
+def test_invalid_parquet_metadata_fails_before_writing(
+    images, tmp_path, metadata, modality, message
+):
+    packed = tmp_path / "packed"
+    authpack.convert(images, packed, to="parquet", workers=1, classes=CLASSES)
+    table = pq.read_table(packed / "part-00000.parquet")
+    table = table.set_column(
+        table.column_names.index("modality"), "modality", pa.array([modality] * table.num_rows)
+    )
+    path = tmp_path / "input.parquet"
+    pq.write_table(table.replace_schema_metadata({b"authpack.classes": metadata}), path)
+
+    out = tmp_path / "out"
+    with pytest.raises(AuthpackError, match=message):
+        authpack.convert(path, out, workers=1)
+    assert not out.exists()
+
+
 def test_a_truncated_image_is_bad(tmp_path):
     path = tmp_path / "raw" / "cat" / "a.jpg"
     path.parent.mkdir(parents=True)
@@ -92,10 +119,12 @@ def test_a_truncated_image_is_bad(tmp_path):
     assert list(authpack.scan(tmp_path / "raw", classes=CLASSES).bad) == ["cat/a.jpg"]
 
 
-def test_cover_art_is_not_video():
-    streams = [SimpleNamespace(disposition=d) for d in (media.ATTACHED_PIC, 0)]
+@pytest.mark.parametrize("use_flag", [False, True], ids=["integer", "enum"])
+def test_cover_art_is_not_video(use_flag):
+    disposition = Flag("Disposition", {"ATTACHED_PIC": media.ATTACHED_PIC}) if use_flag else int
+    streams = [SimpleNamespace(disposition=disposition(d)) for d in (media.ATTACHED_PIC, 0)]
     container = SimpleNamespace(streams=SimpleNamespace(video=streams))
-    assert [s.disposition for s in media._video_streams(container)] == [0]
+    assert media._video_streams(container) == [streams[1]]
 
 
 def runs_out_of_memory_once(task):

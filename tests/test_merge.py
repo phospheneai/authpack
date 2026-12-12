@@ -1,3 +1,5 @@
+import importlib
+
 import pytest
 from streaming import StreamingDataset
 from typer.testing import CliRunner
@@ -42,6 +44,39 @@ def test_merge_parquet_then_convert(tmp_path):
     authpack.merge([a, b], tmp_path / "ab")
     assert authpack.verify(tmp_path / "ab").samples == 2
     assert authpack.convert(tmp_path / "ab", tmp_path / "mds", workers=1).samples == 2
+
+
+def test_merges_use_independent_staging_folders(tmp_path, monkeypatch):
+    a = dataset(tmp_path, "a", [1], to="parquet")
+    b = dataset(tmp_path, "b", [2], to="parquet")
+    out = tmp_path / "ab"
+    module = importlib.import_module("authpack.merge")
+    copy = module._copy_files
+
+    def competing_merge(datasets, staging, fmt):
+        monkeypatch.setattr(module, "_copy_files", copy)
+        authpack.merge([a, b], out)
+        return copy(datasets, staging, fmt)
+
+    monkeypatch.setattr(module, "_copy_files", competing_merge)
+    with pytest.raises(AuthpackError, match="isn't empty"):
+        authpack.merge([a, b], out)
+    assert authpack.verify(out).ok
+    assert not list(tmp_path.glob(".authpack-merge-*"))
+
+
+def test_mds_shard_must_stay_within_dataset(tmp_path):
+    a = dataset(tmp_path, "a", [1])
+    b = dataset(tmp_path, "b", [2])
+    shard = a / "part-00000" / "shard.00000.mds"
+    outside = tmp_path / "shard.mds"
+    shard.rename(outside)
+    shard.symlink_to(outside)
+
+    report = authpack.verify(a)
+    assert not report.ok and any("outside the dataset" in problem for problem in report.problems)
+    with pytest.raises(AuthpackError, match="outside the dataset"):
+        authpack.merge([a, b], tmp_path / "ab")
 
 
 def test_duplicates_are_kept_and_counted(tmp_path):
@@ -92,4 +127,58 @@ def test_merge_cli(tmp_path):
     a = dataset(tmp_path, "a", [1])
     b = dataset(tmp_path, "b", [2])
     r = CliRunner().invoke(app, ["merge", str(a), str(b), "--out", str(tmp_path / "ab")])
+    assert r.exit_code == 0 and "done: 2 image samples" in r.output
+
+
+def test_index_only_copies_nothing(tmp_path):
+    data = tmp_path / "data"
+    data.mkdir()
+    a = dataset(tmp_path, "a", [1, 2]).rename(data / "a")
+    b = dataset(tmp_path, "b", [3]).rename(data / "b")
+    before = contents(a), contents(b)
+    result = authpack.merge([a, b], index_only=True)
+    assert result.output == data and result.samples == 3
+    assert (contents(a), contents(b)) == before
+    assert {p.name for p in data.iterdir()} == {"a", "b", "index.json", ".authpack"}
+    assert authpack.verify(data).ok and authpack.verify(a).ok
+    merged = StreamingDataset(local=str(data), shuffle=False, batch_size=1)
+    assert len({merged[i]["data"] for i in range(merged.num_samples)}) == 3
+    with pytest.raises(AuthpackError, match="already has a dataset"):
+        authpack.merge([a, b], data, index_only=True)
+    c = dataset(tmp_path, "c", [4])  # an index-only dataset can be merged like any other
+    assert authpack.merge([data, c], tmp_path / "copy").samples == 4
+    assert authpack.verify(tmp_path / "copy").ok
+
+
+def test_index_only_redoes_its_own_unfinished_index(tmp_path):
+    a = dataset(tmp_path, "a", [1])
+    b = dataset(tmp_path, "b", [2])
+    authpack.merge([a, b], index_only=True)
+    (tmp_path / ".authpack" / "complete.json").unlink()
+    assert authpack.merge([a, b], index_only=True).samples == 2
+
+
+def test_index_only_refusals(tmp_path):
+    a = dataset(tmp_path, "a", [1])
+    b = dataset(tmp_path, "b", [2])
+    p = dataset(tmp_path, "p", [3], to="parquet")
+    q = dataset(tmp_path, "q", [4], to="parquet")
+    (tmp_path / "other").mkdir()
+    for inputs, out, message in [
+        ([a, b], tmp_path / "other", "must be inside"),
+        ([a, b], tmp_path / "missing", "existing folder"),
+        ([a, a], None, "twice"),
+        ([p, q], None, "is for MDS"),
+    ]:
+        with pytest.raises(AuthpackError, match=message):
+            authpack.merge(inputs, out, index_only=True)
+    with pytest.raises(AuthpackError, match="--out"):
+        authpack.merge([a, b])
+    assert not (tmp_path / "index.json").exists() and not (tmp_path / ".authpack").exists()
+
+
+def test_index_only_cli(tmp_path):
+    a = dataset(tmp_path, "a", [1])
+    b = dataset(tmp_path, "b", [2])
+    r = CliRunner().invoke(app, ["merge", str(a), str(b), "--index-only"])
     assert r.exit_code == 0 and "done: 2 image samples" in r.output

@@ -196,3 +196,17 @@ def test_region_is_for_s3_only(tmp_path):
     for url in ("r2://bkt/d", "gs://bkt/d", "hf://org/name"):
         with pytest.raises(AuthpackError, match="--region only applies"):
             remote.open_remote(url, region="ap-south-1")
+
+
+def test_an_index_only_dataset_uploads_with_its_shards(tmp_path, s3):
+    data = tmp_path / "data"
+    data.mkdir()
+    a = dataset(tmp_path, "a", (1, 2)).rename(data / "a")
+    b = dataset(tmp_path, "b", (3,)).rename(data / "b")
+    authpack.merge([a, b], index_only=True)
+    assert authpack.upload(data, "s3://bkt/data").samples == 3
+    for key in keys(s3):
+        target = tmp_path / "down" / key.removeprefix("data/")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        s3.download_file("bkt", key, str(target))
+    assert authpack.verify(tmp_path / "down").samples == 3

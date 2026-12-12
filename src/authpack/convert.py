@@ -59,7 +59,9 @@ def _parquet_files(path: Path) -> list:
     if path.is_file():
         return [path] if path.suffix.lower() == ".parquet" else []
     if path.is_dir():
-        return sorted(p for p in path.glob("*.parquet") if not p.name.startswith("."))
+        return sorted(
+            p for p in path.glob("*.parquet") if p.is_file() and not p.name.startswith(".")
+        )
     return []
 
 
@@ -117,32 +119,43 @@ def _read_parquet(path: Path, classes, modality) -> _Input:
     items, stamps, found, stored, expected = {}, {}, set(), set(), 0
     for file in _parquet_files(path):
         try:
-            parquet = pq.ParquetFile(file)
-            missing = set(writers.MDS_COLUMNS) - set(parquet.schema_arrow.names)
-            if missing:
-                raise AuthpackError(f"{file} lacks the column(s) {', '.join(sorted(missing))}")
-            found |= set(parquet.read(columns=["modality"]).column("modality").to_pylist())
+            with pq.ParquetFile(file) as parquet:
+                schema = parquet.schema_arrow
+                missing = set(writers.MDS_COLUMNS) - set(schema.names)
+                if missing:
+                    raise AuthpackError(f"{file} lacks the column(s) {', '.join(sorted(missing))}")
+                for batch in parquet.iter_batches(columns=["modality"]):
+                    found.update(batch.column(0).to_pylist())
+                value = (schema.metadata or {}).get(b"authpack.classes")
+                if value is not None:
+                    names = json.loads(value)
+                    if not isinstance(names, list) or any(
+                        not isinstance(name, str) or not name.strip() for name in names
+                    ):
+                        raise ValueError("authpack.classes must be a list of non-empty class names")
+                    stored.add(source.parse_classes(names))
+                for group in range(parquet.num_row_groups):
+                    info = parquet.metadata.row_group(group)
+                    key = f"{file.name}#{group}"
+                    items[key] = {
+                        "path": key,
+                        "file": file.name,
+                        "row_group": group,
+                        "size": info.total_byte_size,
+                    }
+                    expected += info.num_rows
         except AuthpackError:
             raise
         except Exception as err:
             raise AuthpackError(f"cannot read {file}: {err}") from err
-        value = (parquet.schema_arrow.metadata or {}).get(b"authpack.classes")
-        if value:
-            stored.add(tuple(json.loads(value)))
         stat = file.stat()
         stamps[file.name] = [stat.st_size, stat.st_mtime_ns]
-        for group in range(parquet.num_row_groups):
-            info = parquet.metadata.row_group(group)
-            key = f"{file.name}#{group}"
-            items[key] = {
-                "path": key,
-                "file": file.name,
-                "row_group": group,
-                "size": info.total_byte_size,
-            }
-            expected += info.num_rows
-    if not items:
+    if not expected:
         raise AuthpackError(f"no rows in the Parquet input {path}")
+    unsupported = found.difference(media.MODALITIES)
+    if unsupported:
+        kinds = ", ".join(sorted(map(repr, unsupported)))
+        raise AuthpackError(f"{path} has unsupported Parquet modalities: {kinds}")
     if len(found) != 1:
         kinds = ", ".join(sorted(map(str, found)))
         raise AuthpackError(f"one conversion takes one type, but this input has {kinds}")
@@ -184,7 +197,7 @@ def _plan_parts(items: dict, shard_size: int) -> list:
 
 def _changes(old: dict, new: dict) -> str:
     found = [
-        f"{key} was {old['settings'][key]}, now {value}"
+        f"{key} was {old['settings'].get(key)}, now {value}"
         for key, value in new["settings"].items()
         if old["settings"].get(key) != value
     ]
@@ -227,6 +240,21 @@ def _lock(state: Path):
 def _read_done(state: Path, index: int):
     path = state / "done" / f"{index}.json"
     return json.loads(path.read_text()) if path.exists() else None
+
+
+def _part_matches_record(part: Path, fmt: str, samples: int) -> bool:
+    try:
+        if fmt == "parquet":
+            import pyarrow.parquet as pq
+
+            return pq.read_metadata(part).num_rows == samples
+        shards = json.loads((part / "index.json").read_text(encoding="utf-8"))["shards"]
+        return sum(shard["samples"] for shard in shards) == samples and all(
+            writers.raw_shard_path(part, shard).stat().st_size == shard["raw_data"]["bytes"]
+            for shard in shards
+        )
+    except (OSError, ValueError, TypeError, KeyError):
+        return False
 
 
 def convert(
@@ -292,6 +320,7 @@ def convert(
     state = out / ".authpack"
     state.mkdir(parents=True, exist_ok=True)
     with _lock(state):
+        _check_output(out)
         plan_file = state / "plan.json"
         if plan_file.exists():
             saved = json.loads(plan_file.read_text())
@@ -330,9 +359,13 @@ def _run(data, out, to, shard, parts, workers, reserve_memory, max_errors, progr
     (state / "done").mkdir(exist_ok=True)
     (state / "current").mkdir(exist_ok=True)
 
-    finished = {i: _read_done(state, i) for i in range(len(parts))}
-    # a part with bad files is redone on --resume, in case the problem was temporary
-    finished = {i: done for i, done in finished.items() if done and not done["errors"]}
+    finished = {}
+    for index in range(len(parts)):
+        done = _read_done(state, index)
+        if not done or done["errors"] or not done["part"]:
+            continue
+        if _part_matches_record(out / done["part"], to, len(done["samples"])):
+            finished[index] = done
     empty = [{"path": p, "error": "empty file"} for p in data.empty]
     bad = len(empty) + sum(len(d["errors"]) for d in finished.values())
 
@@ -407,7 +440,7 @@ def _run(data, out, to, shard, parts, workers, reserve_memory, max_errors, progr
     else:
         import pyarrow.parquet as pq
 
-        written = sum(pq.ParquetFile(out / name).metadata.num_rows for name in names)
+        written = sum(pq.read_metadata(out / name).num_rows for name in names)
     skipped_rows = len(errors) - len(empty)
     if written != samples or (data.kind == "raw" and samples + skipped_rows != data.expected):
         raise AuthpackError(f"count mismatch: expected {data.expected}, wrote {written}")
