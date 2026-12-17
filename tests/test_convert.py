@@ -1,3 +1,4 @@
+import importlib
 import json
 from pathlib import Path
 
@@ -227,3 +228,52 @@ def test_class_names_are_needed(images, tmp_path):
     with pytest.raises(AuthpackError, match="class names are needed"):
         authpack.scan(images)
     assert not (tmp_path / "out").exists()
+
+
+def _plan_items(counts, sizes=100):
+    items = {}
+    for label, count in enumerate(counts):
+        for i in range(count):
+            key = f"c{label}/{i}.png"
+            items[key] = {"size": sizes, "label": label, "subfolder": ""}
+    return items
+
+
+def test_stratify_spreads_classes_across_parts():
+    c = importlib.import_module("authpack.convert")
+
+    items = _plan_items([60, 20])
+    size = 100 + c.writers.SAMPLE_OVERHEAD
+    parts = c._plan_parts(items, size * 8, stratify=True)
+    assert sorted(k for p in parts for k in p) == sorted(items)
+    for part in parts[:-1]:
+        rare = sum(items[k]["label"] == 1 for k in part)
+        assert rare == 2  # 25% of 8
+    assert parts == c._plan_parts(items, size * 8, stratify=True)  # deterministic
+
+
+def test_pair_keeps_same_named_files_together():
+    c = importlib.import_module("authpack.convert")
+
+    items = _plan_items([10, 10])
+    size = 100 + c.writers.SAMPLE_OVERHEAD
+    parts = c._plan_parts(items, size * 6, pair=True)
+    for part in parts:
+        stems = sorted(k.split("/")[1] for k in part)
+        assert all(stems.count(s) == 2 for s in stems)
+        assert sum(items[k]["label"] == 0 for k in part) == sum(items[k]["label"] == 1 for k in part)
+
+
+@pytest.mark.processes
+def test_pair_end_to_end_and_parquet_input_rejected(tmp_path):
+    for i in range(4):
+        make_image(tmp_path / "in" / "cat" / f"{i}.png", i)
+        make_image(tmp_path / "in" / "dog" / f"{i}.jpg", i + 1)
+    result = authpack.convert(
+        tmp_path / "in", tmp_path / "out", classes="cat,dog", pair=True, workers=1, shard_size="2kb"
+    )
+    assert result.samples == 8 and not result.warnings
+    assert authpack.verify(tmp_path / "out").ok
+    authpack.convert(tmp_path / "in", tmp_path / "pq", to="parquet", classes="cat,dog", workers=1)
+    with pytest.raises(AuthpackError, match="raw folder"):
+        authpack.convert(tmp_path / "pq", tmp_path / "x", stratify=True)

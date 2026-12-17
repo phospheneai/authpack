@@ -59,6 +59,14 @@ def convert(
         None, "--reserve-memory", help="Left free for the OS. [default: 2gb or 20%]"
     ),
     max_errors: int = typer.Option(100, "--max-errors", help="Stop after this many bad files."),
+    stratify: bool = typer.Option(
+        False, "--stratify", help="Give every shard about the dataset's class mix."
+    ),
+    pair: bool = typer.Option(
+        False,
+        "--pair",
+        help="Keep same-named files from different classes (cat/1.png, dog/1.jpg) in one shard.",
+    ),
 ):
     """Convert a raw folder to MDS or Parquet, or Parquet to MDS."""
 
@@ -78,6 +86,8 @@ def convert(
             workers=workers,
             reserve_memory=reserve_memory,
             max_errors=max_errors,
+            stratify=stratify,
+            pair=pair,
             progress=progress,
         )
     except (authpack.AuthpackError, OSError) as err:

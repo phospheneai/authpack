@@ -6,7 +6,7 @@ import json
 import random
 import re
 from dataclasses import dataclass, field
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from authpack import media, runner, source, writers
 from authpack.errors import AuthpackError
@@ -178,21 +178,69 @@ def _read_parquet(path: Path, classes, modality) -> _Input:
     )
 
 
-def _plan_parts(items: dict, shard_size: int) -> list:
-    """Shuffle with a fixed seed, then fill one part per shard."""
+def _groups(items: dict, keys: list, pair: bool) -> list:
+    """Lists of keys that must share a part: one per item, or one per pair across classes."""
+    if not pair:
+        return [[key] for key in keys]
+    found = {}
+    for key in keys:  # keys are already in a fixed order, so the groups are too
+        item = items[key]
+        found.setdefault((item["subfolder"], PurePosixPath(key).stem), []).append(key)
+    return list(found.values())
+
+
+def _interleave(items: dict, groups: list) -> list:
+    """Order groups so each class is spread evenly, in proportion to its share."""
+    strata = {}
+    for group in groups:
+        signature = tuple(sorted(items[key]["label"] for key in group))
+        strata.setdefault(signature, []).append(group)
+    ranked = []
+    for signature in sorted(strata):
+        members = strata[signature]
+        random.Random(f"{SEED}:{signature}").shuffle(members)
+        ranked += [((i + 0.5) / len(members), signature, g) for i, g in enumerate(members)]
+    ranked.sort(key=lambda r: (r[0], r[1]))
+    return [group for _, _, group in ranked]
+
+
+def _plan_parts(items: dict, shard_size: int, stratify: bool = False, pair: bool = False) -> list:
+    """Shuffle with a fixed seed, then fill one part per shard.
+
+    With stratify, every part gets about the same class mix as the whole dataset. With pair,
+    files with the same name in different class folders (cat/1.png, dog/1.jpg) are kept
+    together, so every part holds the same number of each class.
+    """
     keys = sorted(items)
-    random.Random(SEED).shuffle(keys)
+    groups = _groups(items, keys, pair)
+    if stratify or pair:
+        groups = _interleave(items, groups)
+    else:
+        random.Random(SEED).shuffle(keys)
+        groups = [[key] for key in keys]
     parts, current, total = [], [], 0
-    for key in keys:
-        size = items[key]["size"] + writers.SAMPLE_OVERHEAD
+    for group in groups:
+        size = sum(items[key]["size"] + writers.SAMPLE_OVERHEAD for key in group)
         if current and total + size > shard_size:
             parts.append(current)
             current, total = [], 0
-        current.append(key)
+        current.extend(group)
         total += size
     if current:
         parts.append(current)
     return parts
+
+
+def _pair_warnings(data) -> list:
+    groups = _groups(data.items, sorted(data.items), True)
+    classes = len(data.classes)
+    odd = [g for g in groups if len({data.items[k]["label"] for k in g}) < classes]
+    if not odd:
+        return []
+    return [
+        f"{len(odd)} file(s) have no partner in every class folder, e.g. {odd[0][0]}; "
+        "they are kept, so those parts are not perfectly balanced"
+    ]
 
 
 def _changes(old: dict, new: dict) -> str:
@@ -270,9 +318,15 @@ def convert(
     workers: int | None = None,
     reserve_memory=None,
     max_errors: int = 100,
+    stratify: bool = False,
+    pair: bool = False,
     progress=None,
 ) -> ConvertResult:
     """Convert a raw class folder to MDS or Parquet, or Parquet to MDS.
+
+    stratify gives every shard about the dataset's class mix. pair keeps files with the same
+    name in different class folders (cat/1.png, dog/1.jpg) in the same shard, so shards
+    hold equal numbers of each class. Both need a raw folder.
 
     progress, if given, is called as progress(parts_done, parts_total). Worker processes are
     started with "spawn", so a script calling this needs an `if __name__ == "__main__":` guard.
@@ -298,6 +352,8 @@ def convert(
             raise AuthpackError("Parquet input can only be converted to mds")
         if csv:
             raise AuthpackError("--csv only applies to a raw folder")
+        if stratify or pair:
+            raise AuthpackError("--stratify and --pair only apply to a raw folder")
         data = _read_parquet(path, classes, modality)
     else:
         data = _read_raw(path, classes, modality, csv)
@@ -312,6 +368,8 @@ def convert(
             "modality": data.modality,
             "shard_size": shard,
             "input": data.kind,
+            **({"stratify": True} if stratify else {}),
+            **({"pair": True} if pair else {}),
         },
         "files": data.stamps,
         "metadata": data.metadata,
@@ -349,8 +407,10 @@ def convert(
                 )
             parts = saved["parts"]
         else:
-            parts = _plan_parts(data.items, shard)
+            parts = _plan_parts(data.items, shard, stratify, pair)
             writers.write_json(plan_file, {**plan, "parts": parts})
+        if pair:
+            data.warnings.extend(_pair_warnings(data))
         return _run(data, out, to, shard, parts, workers, reserve_memory, max_errors, progress)
 
 
