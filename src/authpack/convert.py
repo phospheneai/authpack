@@ -237,10 +237,11 @@ def _pair_warnings(data) -> list:
     odd = [g for g in groups if len({data.items[k]["label"] for k in g}) < classes]
     if not odd:
         return []
-    return [
+    message = (
         f"{len(odd)} file(s) have no partner in every class folder, e.g. {odd[0][0]}; "
         "they are kept, so those parts are not perfectly balanced"
-    ]
+    )
+    return [message]
 
 
 def _changes(old: dict, new: dict) -> str:
