@@ -26,13 +26,15 @@ Options of `convert` (`scan` takes `--csv`, `--classes`, which it needs, and `--
 | `--workers` | CPU cores minus 1, fewer if memory is short | Worker processes |
 | `--reserve-memory` | 2gb or 20% of RAM, the larger | Memory left free for the OS |
 | `--max-errors` | 100 | Stop after this many bad files |
+| `--stratify` | off | Give every shard about the dataset's class mix (raw folder only) |
+| `--pair` | off | Keep same-named files from different class folders (`cat/1.png`, `dog/1.jpg`) in one shard, so each shard holds equal numbers of every class (raw folder only) |
 
 ## Python
 
 ```python
 authpack.convert(input, output, *, to="mds", csv=None, classes=None, modality=None,
                  shard_size=None, resume=False, workers=None, reserve_memory=None,
-                 max_errors=100, progress=None) -> ConvertResult
+                 max_errors=100, stratify=False, pair=False, progress=None) -> ConvertResult
 authpack.scan(input, *, csv=None, classes=None, modality=None) -> ScanReport
 authpack.verify(output) -> VerifyReport
 authpack.merge([a, b, ...], output=None, *, index_only=False) -> MergeResult
