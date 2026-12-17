@@ -154,6 +154,26 @@ loader = DataLoader(Images(local="out/train", shuffle=True, batch_size=32), batc
 
 Point `local` at a download folder and pass `remote="s3://..."` to stream from cloud storage.
 
+## Balance classes across shards
+
+By default files are shuffled with a fixed seed, so each shard gets roughly the dataset's class
+mix, but a small shard or a rare class can drift. Two options for a raw folder:
+
+```
+authpack convert ./data ./out --classes cat,dog --stratify
+authpack convert ./data ./out --classes cat,dog --pair
+```
+
+- `--stratify` spreads every class evenly, so each shard has about the dataset's class mix.
+- `--pair` keeps files with the same name in different class folders in one shard, so each shard
+  holds equal numbers of every class (1 cat + 1 dog, 2 cats + 2 dogs, ...). `cat/1.png` pairs
+  with `dog/1.jpg`: the extension doesn't matter, but the folder below the class folder must.
+  Files with no partner are kept, with a warning.
+
+Shards still fill by size, so the number of samples per shard varies. Neither option works on
+Parquet input.
+[Details](https://github.com/phospheneai/authpack/blob/main/docs/API.md#balancing-classes-across-shards)
+
 ## Merge large datasets without copying
 
 A normal merge copies everything, which needs as much free space again. For MDS, `--index-only`

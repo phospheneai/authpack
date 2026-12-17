@@ -97,6 +97,24 @@ so it loads as a dict. Parquet stores it as a JSON string.
 Images are decoded completely. For video and audio only the header is read, so damage further into
 the file may go unnoticed.
 
+## Balancing classes across shards
+
+Without options, `convert` shuffles files with a fixed seed (42) and fills each shard up to
+`--shard-size`. Shards get about the dataset's class mix by chance only.
+
+| Option | Effect |
+|---|---|
+| `--stratify` | Orders files so each class is spread evenly, in proportion to its share. Every shard gets about the dataset's class mix. |
+| `--pair` | Groups files that share a subfolder and a name without extension across class folders (`cat/a/1.png`, `dog/a/1.jpg`). A group is never split, so each shard holds equal numbers of every class. |
+
+- Both are deterministic, and both are saved in the plan: `--resume` needs the same options, and
+  changing them on an existing output folder stops with a message.
+- `--pair` implies the even spreading of `--stratify`. Files without a partner in every class are
+  kept as groups of their own and reported as a warning; their shards are not perfectly balanced.
+- Shards still fill by bytes, so samples per shard vary. A group larger than `--shard-size` gets a
+  shard of its own.
+- Raw folders only. Parquet input stops with an error.
+
 ## Output folder
 
 ```
