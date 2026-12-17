@@ -36,6 +36,21 @@ sample["data"], sample["label"], sample["meta"]
 `data` holds the file's bytes. Decode them in your dataloader, for example with
 `PIL.Image.open(io.BytesIO(sample["data"]))` for images.
 
+## Balanced shards
+
+Every shard with the dataset's class mix:
+
+```
+authpack convert ./data ./out --classes cat,dog --stratify
+```
+
+Same-named pairs (`cat/1.png` with `dog/1.jpg`) kept together, so each shard holds equal numbers
+of each class:
+
+```
+authpack convert ./data ./out --classes cat,dog --pair
+```
+
 ## Combine two datasets
 
 ```
