@@ -19,6 +19,9 @@ class VerifyReport:
     counts: dict  # class name -> samples
     problems: list = field(default_factory=list)
     checked_against_source: int = 0  # rows whose label was compared with the source
+    # source rows that convert left out (broken, empty or unsupported files...) and listed in
+    # the metadata file with the reason. Expected, so not a problem; see _errors.jsonl.
+    left_out: int = 0
 
     @property
     def ok(self) -> bool:
@@ -73,24 +76,29 @@ def _parquet_samples(files: list, problems: list):
         position += rows
 
 
-def _expected_rows(out: Path, problems: list):
-    """Position -> (id, sha256, label) from the metadata file, or None if there is no such file."""
-    columns = ["mds_index", "id", "sha256", "label"]
+def _expected_rows(out: Path, problems: list) -> tuple:
+    """(position -> (id, sha256, label), sources of the rows left out) from the metadata file.
+
+    (None, None) when there is no metadata file.
+    """
+    columns = ["mds_index", "id", "sha256", "label", "source"]
     try:
         table = metadata.read(out, columns)
     except Exception as err:
         problems.append(f"{metadata.FILE}: {type(err).__name__}: {err}")
-        return {}
+        return {}, []
     if table is None:
-        return None
-    rows = {}
-    for index, ident, sha, label in zip(*(table[c].to_pylist() for c in columns), strict=True):
+        return None, None
+    rows, left_out = {}, []
+    values = zip(*(table[c].to_pylist() for c in columns), strict=True)
+    for index, ident, sha, label, source_name in values:
         if index is None:
+            left_out.append(source_name)
             continue
         if index in rows:
             problems.append(f"{metadata.FILE}: position {index} is listed twice")
         rows[index] = (ident, sha, label)
-    return rows
+    return rows, left_out
 
 
 def _check_row(where: str, row: dict, side: str, classes, names: dict, problems: list) -> None:
@@ -122,6 +130,7 @@ def verify(
         if not (state / "complete.json").exists():
             raise AuthpackError(f"{out} is an unfinished conversion")
         complete = json.loads((state / "complete.json").read_text())
+        writers.check_format(complete, out)
     problems = []
     files = sorted(out.glob("*.parquet")) if out.is_dir() else [out]
     if state.exists():
@@ -133,7 +142,7 @@ def verify(
     else:
         raise AuthpackError(f"no MDS or Parquet dataset at {out}")
 
-    expected = _expected_rows(out, problems) if out.is_dir() else None
+    expected, left_out = _expected_rows(out, problems) if out.is_dir() else (None, None)
     if source_file is not None and expected is None:
         raise AuthpackError(f"checking against a source needs {metadata.FILE} in {out}")
     pair = (complete or {}).get("layout") == writers.PAIR
@@ -171,10 +180,19 @@ def verify(
         )
     if complete and total != complete["samples"]:
         problems.append(f"expected {complete['samples']} samples, read {total}")
+    if complete and left_out is not None:
+        # what convert reported as bad must be what the metadata lists as left out
+        listed = set(left_out)
+        unlisted = [e["path"] for e in complete.get("errors", []) if e["path"] not in listed]
+        if unlisted:
+            problems.append(
+                f"{len(unlisted)} bad file(s) reported by convert are not listed as left out in "
+                f"{metadata.FILE}, e.g. {', '.join(unlisted[:SHOWN])}"
+            )
     checked = 0
     if source_file is not None:
         checked = _check_source(out, source_file, key, label_column, pair, problems)
-    return VerifyReport(total, dict(counts), problems, checked)
+    return VerifyReport(total, dict(counts), problems, checked, len(left_out or []))
 
 
 def _source_labels(location, key: str, label_column: str) -> dict:
@@ -250,9 +268,10 @@ def _check_source(
         )
         for (ident, label, name), index in zip(rows, table["mds_index"].to_pylist(), strict=True):
             if ident is not None and index is None:
-                left_out.add(str(ident))
+                left_out.add(str(ident))  # not in the data, so its label isn't compared
+                continue
             if ident is None or label is None:
-                continue  # left out before its label was known
+                continue
             ident = str(ident)
             if ident not in labels:
                 absent.append(ident)
@@ -268,14 +287,8 @@ def _check_source(
         problems.append(
             f"{len(absent)} row(s) have no source row with the same {key}, e.g. {examples}"
         )
+    # rows left out at conversion are counted in VerifyReport.left_out, not reported here
     unused = [ident for ident in labels if ident not in used and ident not in left_out]
-    skipped = [ident for ident in labels if ident not in used and ident in left_out]
-    if skipped:
-        examples = ", ".join(skipped[:SHOWN])
-        problems.append(
-            f"{len(skipped)} source row(s) were left out of the dataset (the error column of "
-            f"{metadata.FILE} says why), e.g. {examples}"
-        )
     if unused:
         examples = ", ".join(unused[:SHOWN])
         problems.append(f"{len(unused)} source row(s) are not in the dataset, e.g. {examples}")

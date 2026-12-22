@@ -301,6 +301,8 @@ def verify(
         typer.echo(f"{name}: {count}")
     if source:
         typer.echo(f"labels checked against the source: {report.checked_against_source}")
+    if report.left_out:
+        typer.echo(f"left out at conversion, with the reason in the metadata: {report.left_out}")
     _list("problems", report.problems)
     typer.echo(f"{'ok' if report.ok else 'FAILED'}: {report.samples} samples")
     if not report.ok:

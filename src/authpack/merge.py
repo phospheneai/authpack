@@ -52,6 +52,7 @@ def load_dataset(path: Path) -> _Dataset:
             files = [(file, None) for file in sorted(path.glob("part-*.parquet"))]
     except (OSError, ValueError, KeyError, TypeError) as err:
         raise AuthpackError(f"{path} is damaged: {err}") from err
+    writers.check_format(info, path)
     if len(samples) != info["samples"]:
         raise AuthpackError(f"{path} is damaged: its records don't add up; run authpack verify")
     missing = [file for file, _ in files if not file.is_file()]
@@ -255,7 +256,8 @@ def merge(inputs, output=None, *, index_only: bool = False) -> MergeResult:
         "classes": datasets[0].info["classes"],
         "modality": datasets[0].info["modality"],
         "format": fmt,
-        "errors": [],
+        "errors": [error for dataset in datasets for error in dataset.info.get("errors", [])],
+        "format_version": writers.FORMAT_VERSION,
         "merged_from": [path.resolve().name for path in paths],
     }
     for key in ("layout", "pair_classes"):

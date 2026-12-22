@@ -23,7 +23,8 @@ def describe(dataset) -> DescribeResult:
     """Read every row of a finished dataset once and write its metadata file.
 
     Its source column stays empty: an older dataset doesn't record where its rows came from.
-    Rows left out at conversion aren't listed either, for the same reason.
+    The bad files convert reported are listed as left out, with their reason; files skipped for
+    other reasons (unsupported types, CSV rows with no file) weren't recorded, so they aren't.
     """
     path = Path(dataset)
     if not path.is_dir():
@@ -46,6 +47,8 @@ def describe(dataset) -> DescribeResult:
         raise AuthpackError(
             f"{path} holds {len(records)} rows, but its records say {found.info['samples']}"
         )
+    for error in found.info.get("errors", []):
+        records.append(metadata.error_record(error["path"], error["error"]))
     try:
         warnings = metadata.describe(path, fmt, records)
     except (OSError, ValueError) as err:

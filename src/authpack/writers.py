@@ -30,6 +30,24 @@ SINGLE, PAIR = "single", "pair"
 ROW_GROUP_BYTES = 100 << 20
 SAMPLE_OVERHEAD = 1024  # rough bytes per sample for everything except the data
 
+# The version of the dataset format: the columns, the metadata file and the .authpack records.
+# 1: up to authpack 0.0.4 (not written). 2: from 0.0.5, with the metadata file and pair rows.
+# A reader should refuse a version it doesn't know. See CHANGELOG.md.
+FORMAT_VERSION = 2  # written to .authpack/complete.json
+
+
+def check_format(info: dict, where) -> None:
+    """Refuse a dataset written in a newer format than this authpack knows."""
+    from authpack.errors import AuthpackError
+
+    found = info.get("format_version", 1)
+    if not isinstance(found, int) or found > FORMAT_VERSION:
+        raise AuthpackError(
+            f"{where} uses dataset format {found}, but this authpack reads up to "
+            f"{FORMAT_VERSION}; upgrade authpack"
+        )
+
+
 
 def columns(layout: str) -> dict:
     return PAIR_COLUMNS if layout == PAIR else MDS_COLUMNS

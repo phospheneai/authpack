@@ -534,6 +534,8 @@ def convert(
     with its own column names needs data_column (bytes, or a {bytes, path} struct) and
     classes; label_column (default "label") holds class names or label numbers, id_column
     names a column that identifies each row, and every other column is kept as metadata.
+    Each row's id is a hash of the id_column value (or "<file>:<row>") and the file's bytes;
+    the value itself is kept unchanged in meta.
     With pair_data_column and pair_row="cat,dog", each row holds two files: data_column is the
     cat file and pair_data_column the dog file. stratify works on Parquet input too.
 
@@ -833,6 +835,7 @@ def _run(data, out, to, shard, parts, workers, reserve_memory, max_errors, progr
         "classes": list(data.classes),
         "modality": data.modality,
         "format": to,
+        "format_version": writers.FORMAT_VERSION,
         "errors": errors,
     }
     if data.layout == writers.PAIR:

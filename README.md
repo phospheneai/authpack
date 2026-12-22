@@ -16,7 +16,8 @@ or from Python.
 
 [API reference](https://github.com/phospheneai/authpack/blob/main/docs/API.md) ·
 [Examples](https://github.com/phospheneai/authpack/blob/main/examples/EXAMPLE_USAGE.md) ·
-[Development](https://github.com/phospheneai/authpack/blob/main/docs/DEVELOPMENT.md)
+[Development](https://github.com/phospheneai/authpack/blob/main/docs/DEVELOPMENT.md) ·
+[Changelog](https://github.com/phospheneai/authpack/blob/main/CHANGELOG.md)
 
 
 ## Install
@@ -227,7 +228,9 @@ authpack convert hf://datasets/owner/name/data ./out --data-column image --class
 ```
 
 The data column holds bytes, or a `{bytes, path}` struct as Hugging Face writes images. Labels
-can be class names or numbers. `--id-column` names a column that identifies each row; every
+can be class names or numbers. `--id-column` names a column that identifies each row. The `id`
+of each row is a hash of that value and the file's bytes, not the value itself, which is kept in
+`meta` ([details](https://github.com/phospheneai/authpack/blob/main/docs/API.md#the-id)). Every
 other column is kept as metadata (binary columns aren't, with a warning). From `hf://`, files
 are read in ranges by the workers, so nothing is saved to disk, and `--resume` works as usual.
 
@@ -241,7 +244,8 @@ authpack verify ./out --source labels.csv                            # matched b
 authpack verify ./out --source data.parquet --source-key key --source-label label
 ```
 
-Each row's label is compared with the source row that has the same key.
+Each row's label is compared with the source row that has the same key. Rows that convert left out
+(broken files, for example) aren't problems: `verify` reports how many, as `left_out` in Python.
 
 ## Merge large datasets without copying
 

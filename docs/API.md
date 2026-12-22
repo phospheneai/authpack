@@ -67,7 +67,7 @@ authpack.upload(path, destination, *, resume=False, workers=8, public=False, reg
 
 - `ConvertResult`: `output`, `samples`, `classes`, `modality`, `errors`, `warnings`, `already_complete`
 - `ScanReport`: `modality`, `counts`, `bad`, `skipped`, `warnings`
-- `VerifyReport`: `ok`, `samples`, `counts`, `problems`, `checked_against_source`
+- `VerifyReport`: `ok`, `samples`, `counts`, `problems`, `checked_against_source`, `left_out`
 - `SubsetResult`: `output`, `samples`, `modality`, `errors`, `warnings`, `already_complete`, `report`
 - `DescribeResult`: `output`, `rows`, `warnings`, `already_described`
 - `MergeResult`: `output`, `samples`, `modality`, `format`, `duplicates`, `warnings`
@@ -103,7 +103,7 @@ Empty cells are left out. The class always comes from the folder, not the CSV.
 
 | Column | Content |
 |---|---|
-| `id` | Made from the relative path and the file contents |
+| `id` | A hash of the row's identity and the file contents ([below](#the-id)) |
 | `sha256` | Hash of `data` |
 | `data` | Original file bytes |
 | `ext`, `modality` | For example `jpg`, `image` |
@@ -121,6 +121,23 @@ so it loads as a dict. Parquet stores it as a JSON string.
 
 Images are decoded completely. For video and audio only the header is read, so damage further into
 the file may go unnoticed.
+
+### The id
+
+`id` is the first 32 hex digits of `sha256(identity + "\0" + sha256 of the file's bytes)`, where
+`identity` is:
+
+| Input | identity |
+|---|---|
+| Raw folder | The file's path below the input folder, e.g. `cat/2024/001.jpg` |
+| Parquet with `--id-column` | That column's value, as text |
+| Parquet without `--id-column` | `<file>:<row>`, e.g. `train-0.parquet:41` |
+| Parquet written by authpack | The `id` already in the file, unchanged |
+
+So the same row with the same bytes always gets the same id, across reruns, merges and subsets;
+if the bytes change, the id changes too. The id is **not** the `--id-column` value itself: that
+value is kept unchanged in `meta` (and as a column of the metadata file), so match on it there.
+In a pair row, `pair_id` is made the same way from `identity + "\0pair"` and the partner's bytes.
 
 ## Balancing classes across shards
 
@@ -299,9 +316,24 @@ authpack upload ./out/train hf://datasets/my-org/my-dataset
 To train from R2 with `mosaicml-streaming`, set `S3_ENDPOINT_URL` to your R2 endpoint, put the R2
 keys in the AWS variables and use an `s3://` address.
 
+## Format version
+
+The dataset format (the columns, the metadata file and the `.authpack` records) has a version,
+`"format_version"` in `.authpack/complete.json`:
+
+| Version | authpack | Change |
+|---|---|---|
+| 1 | up to 0.0.4 | Not written: a dataset without the key is version 1 |
+| 2 | 0.0.5 and later | The metadata file; pair rows (`pair_*` columns); Parquet input with its own columns |
+
+authpack refuses to read a dataset with a newer version than it knows, and a loader should do the
+same. Every change to the format raises the version and is listed in
+[CHANGELOG.md](https://github.com/phospheneai/authpack/blob/main/CHANGELOG.md).
+
 ## Failures
 
-- A file that can't be read is skipped and listed in `_errors.jsonl`. `--resume` on an interrupted
-  run tries those files again.
+- A file that can't be read is skipped and listed in `_errors.jsonl` and, with the reason, in the
+  metadata file. `verify` counts such rows in `VerifyReport.left_out`, not as problems.
+  `--resume` on an interrupted run tries those files again.
 - If a worker process dies, the run continues with fewer workers. A file that kills a worker twice on
   its own is skipped.

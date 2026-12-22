@@ -110,7 +110,7 @@ def test_verify_against_a_source(images, tmp_path):
     table = pq.read_table(out / FILE).select(["source", "label"])
     pq.write_table(table.rename_columns(["path", "label"]), numbers)
     report = authpack.verify(out, source_file=numbers)
-    assert report.problems == [p for p in report.problems if "left out" in p and "notes.txt" in p]
+    assert report.ok and report.left_out == 1  # notes.txt: left out at conversion, not a problem
 
 
 def mapped_parquet(tmp_path, name="input.parquet"):
@@ -150,7 +150,8 @@ def test_parquet_with_its_own_columns(tmp_path):
     # k4's label isn't a class, so it was left out before a label was known: only k1-k3 compare
     checked = authpack.verify(out, source_file=path, key="key")
     assert checked.checked_against_source == 2
-    assert len(checked.problems) == 1 and "2 source row(s) were left out" in checked.problems[0]
+    # the two rows convert left out are counted, not reported as problems
+    assert checked.ok and checked.left_out == 2
 
 
 def test_parquet_columns_need_classes_and_known_columns(tmp_path):
@@ -410,3 +411,39 @@ def test_describe_an_older_dataset(images, tmp_path):
     assert all(r["source"] is None and r["width"] == 32 for r in meta(out))
     assert authpack.describe(out).already_described
     assert authpack.subset(out, tmp_path / "small", rows=[0, 1]).samples == 2
+
+
+def test_left_out_rows_are_counted_and_must_match_what_convert_reported(images, tmp_path):
+    (images / "DOG" / "broken.jpg").write_bytes(b"not an image")
+    out = tmp_path / "out"
+    result = authpack.convert(images, out, classes=CLASSES)
+    assert len(result.errors) == 1
+    report = authpack.verify(out)
+    assert report.ok and report.left_out == 2  # the broken image and notes.txt
+
+    authpack.convert(images, tmp_path / "again", classes=CLASSES)
+    authpack.merge([out, tmp_path / "again"], tmp_path / "merged")
+    assert authpack.verify(tmp_path / "merged").ok
+
+    table = pq.read_table(out / FILE)
+    keep = [s != "DOG/broken.jpg" for s in table["source"].to_pylist()]
+    pq.write_table(table.filter(pa.array(keep)), out / FILE)
+    report = authpack.verify(out)
+    assert any("reported by convert are not listed" in p for p in report.problems)
+
+    (out / FILE).unlink()
+    authpack.describe(out)
+    assert authpack.verify(out).ok and authpack.verify(out).left_out == 1
+
+
+def test_format_version_is_written_and_newer_formats_are_refused(images, tmp_path):
+    out = tmp_path / "out"
+    authpack.convert(images, out, classes=CLASSES)
+    complete = json.loads((out / ".authpack" / "complete.json").read_text())
+    assert complete["format_version"] == authpack.writers.FORMAT_VERSION == 2
+
+    (out / ".authpack" / "complete.json").write_text(json.dumps({**complete, "format_version": 3}))
+    with pytest.raises(AuthpackError, match="format 3.*upgrade authpack"):
+        authpack.verify(out)
+    with pytest.raises(AuthpackError, match="upgrade authpack"):
+        authpack.subset(out, tmp_path / "small", rows=[0])
