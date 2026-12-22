@@ -8,7 +8,7 @@ from authpack.subset import SubsetResult, subset
 from authpack.upload import UploadResult, upload
 from authpack.verify import VerifyReport, verify
 
-__version__ = "0.0.7"
+__version__ = "0.0.8"
 
 __all__ = [
     "AuthpackError",
