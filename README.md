@@ -22,7 +22,8 @@ or from Python.
 ## Install
 
 ```
-pip install authpack
+pip install authpack           # latest, 0.0.6
+pip install authpack==0.0.6    # this version exactly
 ```
 
 Python 3.10 or newer. `authpack` depends on `mosaicml-streaming`, which depends on PyTorch, so the
