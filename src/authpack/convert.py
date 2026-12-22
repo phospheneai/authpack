@@ -208,10 +208,8 @@ def _label_mix(data: _Input, column: str) -> None:
                 values = parquet.read_row_group(item["row_group"], columns=[column])
                 counts = Counter()
                 for value in values.column(0).to_pylist():
-                    try:
+                    with contextlib.suppress(ValueError):  # a bad label: the worker reports it
                         counts[label_of(value, data.classes)[0]] += 1
-                    except ValueError:
-                        pass
                 item["label"] = counts.most_common(1)[0][0] if counts else -1
                 item["subfolder"] = ""
 

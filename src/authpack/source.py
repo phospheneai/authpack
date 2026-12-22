@@ -258,9 +258,12 @@ def open_parquet(folder, name: str):
     import pyarrow.parquet as pq
 
     if is_remote(folder):
-        with _hub().open(f"{_hub_path(folder)}/{name}", "rb", block_size=8 << 20) as handle:
-            with pq.ParquetFile(handle) as parquet:
-                yield parquet
+        location = f"{_hub_path(folder)}/{name}"
+        with (
+            _hub().open(location, "rb", block_size=8 << 20) as handle,
+            pq.ParquetFile(handle) as parquet,
+        ):
+            yield parquet
         return
     with pq.ParquetFile(Path(folder) / name) as parquet:
         yield parquet

@@ -1,5 +1,6 @@
 """File types, and the technical metadata read from a file's header."""
 
+import contextlib
 import io
 from pathlib import Path
 
@@ -60,13 +61,12 @@ def sniff(data: bytes) -> tuple:
     """
     from PIL import Image
 
-    try:
-        with Image.open(io.BytesIO(data)) as image:
-            ext = _IMAGE_FORMATS.get((image.format or "").lower())
-        if ext:
-            return ext, IMAGE
-    except Exception:
-        pass
+    ext = None
+    # not an image: go on to the video and audio formats
+    with contextlib.suppress(Exception), Image.open(io.BytesIO(data)) as image:
+        ext = _IMAGE_FORMATS.get((image.format or "").lower())
+    if ext:
+        return ext, IMAGE
     import av
 
     try:

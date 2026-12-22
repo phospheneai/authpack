@@ -13,8 +13,8 @@ from typer.testing import CliRunner
 
 import authpack
 from authpack import AuthpackError, source
-from authpack.metadata import FILE
 from authpack.cli import app
+from authpack.metadata import FILE
 from conftest import CLASSES, make_image
 from test_convert import read_mds
 
