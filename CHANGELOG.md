@@ -3,7 +3,7 @@
 Changes that affect the dataset format raise the format version (see
 [the API reference](docs/API.md#format-version)) and are marked **Format**.
 
-## Unreleased
+## 0.0.7
 
 - **Format:** the format version is written, as `format_version` in `.authpack/complete.json`.
   authpack refuses to read a newer format. Datasets without it are version 1.
