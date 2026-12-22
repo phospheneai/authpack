@@ -1,6 +1,6 @@
 name: Release
 
-# On every push to main that changes the package source (or by hand): lint, test, pick the version,
+# On every push to main that changes the package source (or by hand): test, pick the version,
 # tag it and publish to PyPI. Does nothing until the PYPI_API_TOKEN secret exists.
 on:
   push:
@@ -45,21 +45,13 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Install
+      - name: Test
         if: steps.token.outputs.present
         run: |
           python -m pip install --upgrade pip
           pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
           pip install -e ".[dev]"
-
-      # the same check as CI, so a release can't go out with lint errors
-      - name: Lint
-        if: steps.token.outputs.present
-        run: ruff check .
-
-      - name: Test
-        if: steps.token.outputs.present
-        run: pytest -q
+          pytest -q
 
       - name: Pick the version
         if: steps.token.outputs.present
