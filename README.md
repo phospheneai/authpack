@@ -1,6 +1,6 @@
 # authpack <a href="https://www.authenta.ai"><img align="right" src="https://raw.githubusercontent.com/phospheneai/authpack/main/docs/assets/made-at-authenta.png" alt="Made at Authenta" height="36"></a>
 
-[![PyPI](https://img.shields.io/pypi/v/authpack)](https://pypi.org/project/authpack/)
+[![PyPI](https://img.shields.io/badge/pypi-authpack-blue)](https://pypi.org/project/authpack/)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue)](https://github.com/phospheneai/authpack/blob/main/LICENSE)
 
 Pack image, video and audio classification datasets into
