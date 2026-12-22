@@ -274,13 +274,6 @@ def join(out: Path, sources: list) -> list:
     return _warnings(table.select([]), texted)
 
 
-def describe(out: Path, fmt: str, records: list) -> list:
-    """Write the metadata file of a finished dataset from its rows, in order. Returns warnings."""
-    table, _ = place(part_table(records), 0, shards_of(out, None, fmt))
-    _write(table, out / FILE)
-    return _warnings(table, [])
-
-
 def read(path, columns=None):
     import pyarrow.parquet as pq
 

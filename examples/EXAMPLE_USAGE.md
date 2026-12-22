@@ -44,17 +44,13 @@ Every shard with the dataset's class mix:
 authpack convert ./data ./out --classes cat,dog --stratify
 ```
 
-Same-named pairs (`cat/1.png` with `dog/1.jpg`) kept together, so each shard holds equal numbers
-of each class:
-
-```
-authpack convert ./data ./out --classes cat,dog --pair
-```
-
 ## One row per pair
 
+Same-named files (`cat/1.png` with `dog/1.jpg`) in one row, so every shard holds equal numbers of
+each class:
+
 ```
-authpack convert ./data ./out --classes cat,dog --pair-row cat,dog
+authpack convert ./data ./out --classes cat,dog --pair cat,dog
 ```
 
 ## Train on chosen rows
@@ -73,7 +69,7 @@ authpack subset ./out ./out-cats --rows rows.txt
 ```
 authpack convert data.parquet ./out --data-column image --classes cat,dog --stratify
 authpack convert pairs.parquet ./out --classes cat,dog --data-column one \
-  --pair-data-column two --pair-row cat,dog
+  --pair-data-column two --pair cat,dog
 authpack convert data.parquet ./out --data-column image --classes cat,dog --check header  # faster
 ```
 

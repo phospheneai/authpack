@@ -15,7 +15,7 @@ MDS_COLUMNS = {
     "label_name": "str",
     "meta": "json",
 }
-# a pair row also holds a second file, from the class named second in --pair-row
+# a pair row also holds a second file, from the class named second in --pair
 PAIR_COLUMNS = {
     **MDS_COLUMNS,
     "pair_id": "str",

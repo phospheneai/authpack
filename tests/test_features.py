@@ -210,7 +210,7 @@ def paired_folder(tmp_path):
 def test_pair_rows(tmp_path):
     root = paired_folder(tmp_path)
     out = tmp_path / "out"
-    result = authpack.convert(root, out, classes=CLASSES, pair_row="dog,cat")
+    result = authpack.convert(root, out, classes=CLASSES, pair="dog,cat")
     assert result.samples == 3 and any("no single partner" in w for w in result.warnings)
     for row in read_mds(out):
         assert row["label_name"] == "dog" and row["pair_label_name"] == "cat"
@@ -226,7 +226,7 @@ def test_pair_rows(tmp_path):
     small = authpack.subset(out, tmp_path / "small", rows=[0, 2])
     assert small.samples == 2 and all("pair_data" in r for r in read_mds(tmp_path / "small"))
 
-    authpack.convert(root, tmp_path / "pq", classes=CLASSES, pair_row="dog,cat", to="parquet")
+    authpack.convert(root, tmp_path / "pq", classes=CLASSES, pair="dog,cat", to="parquet")
     again = authpack.convert(tmp_path / "pq", tmp_path / "mds")
     assert again.samples == 3 and authpack.verify(tmp_path / "mds").ok
 
@@ -235,12 +235,12 @@ def test_pair_rows(tmp_path):
         authpack.merge([out, tmp_path / "single"], tmp_path / "merged")
 
 
-def test_pair_row_names_both_classes(tmp_path):
+def test_pair_names_both_classes(tmp_path):
     root = paired_folder(tmp_path)
-    with pytest.raises(AuthpackError, match="--pair-row"):
-        authpack.convert(root, tmp_path / "a", classes=CLASSES, pair_row="dog,bird")
-    with pytest.raises(AuthpackError, match="--pair-row"):
-        authpack.convert(root, tmp_path / "b", classes=CLASSES, pair_row="dog")
+    with pytest.raises(AuthpackError, match="--pair"):
+        authpack.convert(root, tmp_path / "a", classes=CLASSES, pair="dog,bird")
+    with pytest.raises(AuthpackError, match="--pair"):
+        authpack.convert(root, tmp_path / "b", classes=CLASSES, pair="dog")
 
 
 class LocalHub(LocalFileSystem):
@@ -332,7 +332,7 @@ def test_parquet_pair_columns(tmp_path):
     pq.write_table(pa.Table.from_pylist(rows), path)
     out = tmp_path / "out"
     result = authpack.convert(
-        path, out, data_column="one", pair_data_column="two", pair_row="dog,cat", classes=CLASSES
+        path, out, data_column="one", pair_data_column="two", pair="dog,cat", classes=CLASSES
     )
     assert result.samples == 3 and len(result.errors) == 1
     for row in read_mds(out):
@@ -347,7 +347,7 @@ def test_parquet_pair_columns(tmp_path):
     with pytest.raises(AuthpackError, match="isn't used"):
         authpack.convert(
             path, tmp_path / "b", data_column="one", pair_data_column="two",
-            pair_row="dog,cat", label_column="key", classes=CLASSES,
+            pair="dog,cat", label_column="key", classes=CLASSES,
         )
 
 
@@ -400,20 +400,7 @@ def test_renamed_and_mixed_metadata_columns_are_reported(images, tmp_path):
     assert any("stored as text: year" in w for w in merged.warnings)
 
 
-def test_describe_an_older_dataset(images, tmp_path):
-    out = tmp_path / "out"
-    authpack.convert(images, out, classes=CLASSES, shard_size="2kb")
-    (out / FILE).unlink()
-    with pytest.raises(AuthpackError, match="authpack describe"):
-        authpack.subset(out, tmp_path / "small", rows=[0])
-    result = authpack.describe(out)
-    assert result.rows == 6 and authpack.verify(out).ok
-    assert all(r["source"] is None and r["width"] == 32 for r in meta(out))
-    assert authpack.describe(out).already_described
-    assert authpack.subset(out, tmp_path / "small", rows=[0, 1]).samples == 2
-
-
-def test_left_out_rows_are_counted_and_must_match_what_convert_reported(images, tmp_path):
+def test_left_out_rows_are_counted(images, tmp_path):
     (images / "DOG" / "broken.jpg").write_bytes(b"not an image")
     out = tmp_path / "out"
     result = authpack.convert(images, out, classes=CLASSES)
@@ -423,17 +410,8 @@ def test_left_out_rows_are_counted_and_must_match_what_convert_reported(images, 
 
     authpack.convert(images, tmp_path / "again", classes=CLASSES)
     authpack.merge([out, tmp_path / "again"], tmp_path / "merged")
-    assert authpack.verify(tmp_path / "merged").ok
-
-    table = pq.read_table(out / FILE)
-    keep = [s != "DOG/broken.jpg" for s in table["source"].to_pylist()]
-    pq.write_table(table.filter(pa.array(keep)), out / FILE)
-    report = authpack.verify(out)
-    assert any("reported by convert are not listed" in p for p in report.problems)
-
-    (out / FILE).unlink()
-    authpack.describe(out)
-    assert authpack.verify(out).ok and authpack.verify(out).left_out == 1
+    merged = authpack.verify(tmp_path / "merged")
+    assert merged.ok and merged.left_out == 4
 
 
 def test_format_version_is_written_and_newer_formats_are_refused(images, tmp_path):

@@ -3,6 +3,24 @@
 Changes that affect the dataset format raise the format version (see
 [the API reference](docs/API.md#format-version)) and are marked **Format**.
 
+## 0.0.8
+
+Fewer options and one place to look. **Breaking** for the command line and Python API; the
+dataset format is unchanged.
+
+- **Breaking:** `--pair cat,dog` (Python `pair="cat,dog"`) now puts each same-named pair in one
+  row; it replaces `--pair-row`. The old `--pair`, which only kept pairs in the same shard, is
+  removed: use pair rows for exact balance, or `--stratify`.
+- **Breaking:** `describe` is removed. A dataset made by 0.0.4 or older has no metadata file;
+  convert its source again to use `subset` on it.
+- `verify` no longer cross-checks `_errors.jsonl`'s list against the metadata file: the metadata
+  file is the record of what was left out, and `verify` counts those rows in `left_out`.
+- `--help` groups the Parquet column options and the rarely needed ones (`--modality`,
+  `--shard-size`, `--check`, `--max-errors`, `--workers`, `--reserve-memory`, `--source-key`,
+  `--source-label`) under their own headings.
+- The README is shorter; the details are in the API reference, which now says where each kind of
+  information is kept.
+
 ## 0.0.7
 
 - **Format:** the format version is written, as `format_version` in `.authpack/complete.json`.

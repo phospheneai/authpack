@@ -118,8 +118,7 @@ def subset(
         raise AuthpackError(f"cannot read {path / metadata.FILE}: {err}") from err
     if table is None:
         raise AuthpackError(
-            f"{path} has no {metadata.FILE} (made by an older authpack); run "
-            f"'authpack describe {path}' first"
+            f"{path} has no {metadata.FILE} (made by authpack 0.0.4 or older; convert its source again)"
         )
     listed = [
         dict(zip(columns, values, strict=True))
@@ -195,7 +194,6 @@ def subset(
         to=to,
         shard_size=shard_size,
         stratify=stratify,
-        pair=False,
         resume=resume,
         workers=workers,
         reserve_memory=reserve_memory,

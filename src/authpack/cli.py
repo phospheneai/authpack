@@ -9,8 +9,10 @@ SHOWN = 20  # problem files listed before the rest are summarised
 
 CsvOpt = typer.Option(None, "--csv", help="Extra metadata, with a 'path' column.")
 ClassesOpt = typer.Option(None, "--classes", help="Class names in label order, e.g. cat,dog. [needed for a raw folder]")
-ModalityOpt = typer.Option(None, "--modality", help="Require image, video or audio.")
+ModalityOpt = typer.Option(None, "--modality", help="Require image, video or audio.")  # scan
 DatasetsArg = typer.Argument(..., help="Two or more converted datasets.")
+PARQUET = "Parquet input with its own columns"
+ADVANCED = "Advanced"
 
 
 def _fail(error: Exception):
@@ -51,48 +53,62 @@ def convert(
     to: str = typer.Option("mds", "--to", help="mds or parquet."),
     csv: str = CsvOpt,
     classes: str = ClassesOpt,
-    modality: str = ModalityOpt,
-    shard_size: str = typer.Option(
-        None, "--shard-size", help="e.g. 100mb. [default: 100mb; video 256mb]"
-    ),
     resume: bool = typer.Option(False, "--resume", help="Continue an interrupted run."),
-    workers: int = typer.Option(None, "--workers", help="[default: CPU cores minus 1]"),
-    reserve_memory: str = typer.Option(
-        None, "--reserve-memory", help="Left free for the OS. [default: 2gb or 20%]"
-    ),
-    max_errors: int = typer.Option(100, "--max-errors", help="Stop after this many bad files."),
     stratify: bool = typer.Option(
         False,
         "--stratify",
         help="Give every shard about the dataset's class mix (Parquet: close to it).",
     ),
-    pair: bool = typer.Option(
-        False,
-        "--pair",
-        help="Keep same-named files from different classes (cat/1.png, dog/1.jpg) in one shard.",
-    ),
-    pair_row: str = typer.Option(
+    pair: str = typer.Option(
         None,
-        "--pair-row",
-        help="Put each same-named pair in one row: e.g. cat,dog puts the cat file in data and "
-        "the dog file in pair_data.",
+        "--pair",
+        help="e.g. cat,dog: put same-named files (cat/1.png, dog/1.jpg) in one row, the cat "
+        "file in data and the dog file in pair_data.",
     ),
     data_column: str = typer.Option(
-        None, "--data-column", help="Parquet: the column holding the file bytes."
+        None, "--data-column", help="The column holding the file bytes.", rich_help_panel=PARQUET
     ),
     label_column: str = typer.Option(
-        None, "--label-column", help="Parquet: the column holding the class. [default: label]"
+        None,
+        "--label-column",
+        help="The column holding the class. [default: label]",
+        rich_help_panel=PARQUET,
     ),
     id_column: str = typer.Option(
-        None, "--id-column", help="Parquet: a column that identifies each row."
+        None, "--id-column", help="A column that identifies each row.", rich_help_panel=PARQUET
     ),
     pair_data_column: str = typer.Option(
         None,
         "--pair-data-column",
-        help="Parquet: a second file column; with --pair-row, each row becomes a pair row.",
+        help="A second file column; with --pair, each row becomes a pair row.",
+        rich_help_panel=PARQUET,
+    ),
+    modality: str = typer.Option(
+        None, "--modality", help="Require image, video or audio.", rich_help_panel=ADVANCED
+    ),
+    shard_size: str = typer.Option(
+        None,
+        "--shard-size",
+        help="e.g. 100mb. [default: 100mb; video 256mb]",
+        rich_help_panel=ADVANCED,
     ),
     check: str = typer.Option(
-        "full", "--check", help="full: decode every image. header: read headers only, faster."
+        "full",
+        "--check",
+        help="full: decode every image. header: read headers only, faster.",
+        rich_help_panel=ADVANCED,
+    ),
+    max_errors: int = typer.Option(
+        100, "--max-errors", help="Stop after this many bad files.", rich_help_panel=ADVANCED
+    ),
+    workers: int = typer.Option(
+        None, "--workers", help="[default: CPU cores minus 1]", rich_help_panel=ADVANCED
+    ),
+    reserve_memory: str = typer.Option(
+        None,
+        "--reserve-memory",
+        help="Left free for the OS. [default: 2gb or 20%]",
+        rich_help_panel=ADVANCED,
     ),
 ):
     """Convert a raw folder to MDS or Parquet, or Parquet to MDS."""
@@ -115,7 +131,6 @@ def convert(
             max_errors=max_errors,
             stratify=stratify,
             pair=pair,
-            pair_row=pair_row,
             data_column=data_column,
             label_column=label_column,
             id_column=id_column,
@@ -191,7 +206,7 @@ def upload(
     path: str = typer.Argument(..., help="A converted dataset."),
     destination: str = typer.Argument(..., help="s3://, r2://, gs:// or hf://datasets/..."),
     resume: bool = typer.Option(False, "--resume", help="Continue a partial upload."),
-    workers: int = typer.Option(8, "--workers", help="Parallel uploads."),
+    workers: int = typer.Option(8, "--workers", help="Parallel uploads.", rich_help_panel=ADVANCED),
     public: bool = typer.Option(False, "--public", help="Hugging Face: allow a public repository."),
     region: str = typer.Option(None, "--region", help="S3 bucket region. [default: your AWS one]"),
 ):
@@ -229,12 +244,16 @@ def subset(
         ..., "--rows", help="File with one mds_index or id per line, e.g. made from its metadata file."
     ),
     to: str = typer.Option("mds", "--to", help="mds or parquet."),
-    shard_size: str = typer.Option(None, "--shard-size", help="e.g. 100mb."),
     stratify: bool = typer.Option(
         False, "--stratify", help="Give every shard about the subset's class mix."
     ),
     resume: bool = typer.Option(False, "--resume", help="Continue an interrupted run."),
-    workers: int = typer.Option(None, "--workers", help="[default: CPU cores minus 1]"),
+    shard_size: str = typer.Option(
+        None, "--shard-size", help="e.g. 100mb.", rich_help_panel=ADVANCED
+    ),
+    workers: int = typer.Option(
+        None, "--workers", help="[default: CPU cores minus 1]", rich_help_panel=ADVANCED
+    ),
 ):
     """Copy chosen rows, unchanged, into a new shuffled dataset, then verify it."""
 
@@ -265,29 +284,22 @@ def subset(
 
 
 @app.command()
-def describe(dataset: str = typer.Argument(..., help="A converted dataset with no metadata file.")):
-    """Write the metadata file of a dataset made by an older authpack. Reads every row once."""
-    try:
-        result = authpack.describe(dataset)
-    except (authpack.AuthpackError, OSError) as err:
-        _fail(err)
-    for warning in result.warnings:
-        typer.echo(f"warning: {warning}", err=True)
-    state = "already described" if result.already_described else "done"
-    typer.echo(f"{state}: {result.rows} rows in {dataset}")
-
-
-@app.command()
 def verify(
     output: str = typer.Argument(..., help="A converted dataset."),
     source: str = typer.Option(
         None, "--source", help="CSV or Parquet to compare each row's label with."
     ),
     source_key: str = typer.Option(
-        "path", "--source-key", help="Column matching source rows to dataset rows."
+        "path",
+        "--source-key",
+        help="With --source: the column matching source rows to dataset rows.",
+        rich_help_panel=ADVANCED,
     ),
     source_label: str = typer.Option(
-        "label", "--source-label", help="Column of the source holding the class."
+        "label",
+        "--source-label",
+        help="With --source: the column holding the class.",
+        rich_help_panel=ADVANCED,
     ),
 ):
     """Check that a converted dataset is intact."""

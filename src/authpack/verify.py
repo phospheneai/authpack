@@ -19,8 +19,8 @@ class VerifyReport:
     counts: dict  # class name -> samples
     problems: list = field(default_factory=list)
     checked_against_source: int = 0  # rows whose label was compared with the source
-    # source rows that convert left out (broken, empty or unsupported files...) and listed in
-    # the metadata file with the reason. Expected, so not a problem; see _errors.jsonl.
+    # rows convert left out (broken, empty or unsupported files), listed with the reason in the
+    # metadata file. Expected, so not a problem.
     left_out: int = 0
 
     @property
@@ -77,23 +77,19 @@ def _parquet_samples(files: list, problems: list):
 
 
 def _expected_rows(out: Path, problems: list) -> tuple:
-    """(position -> (id, sha256, label), sources of the rows left out) from the metadata file.
-
-    (None, None) when there is no metadata file.
-    """
-    columns = ["mds_index", "id", "sha256", "label", "source"]
+    """(position -> (id, sha256, label), rows left out) from the metadata file; (None, 0) if none."""
+    columns = ["mds_index", "id", "sha256", "label"]
     try:
         table = metadata.read(out, columns)
     except Exception as err:
         problems.append(f"{metadata.FILE}: {type(err).__name__}: {err}")
-        return {}, []
+        return {}, 0
     if table is None:
-        return None, None
-    rows, left_out = {}, []
-    values = zip(*(table[c].to_pylist() for c in columns), strict=True)
-    for index, ident, sha, label, source_name in values:
+        return None, 0
+    rows, left_out = {}, 0
+    for index, ident, sha, label in zip(*(table[c].to_pylist() for c in columns), strict=True):
         if index is None:
-            left_out.append(source_name)
+            left_out += 1
             continue
         if index in rows:
             problems.append(f"{metadata.FILE}: position {index} is listed twice")
@@ -142,7 +138,7 @@ def verify(
     else:
         raise AuthpackError(f"no MDS or Parquet dataset at {out}")
 
-    expected, left_out = _expected_rows(out, problems) if out.is_dir() else (None, None)
+    expected, left_out = _expected_rows(out, problems) if out.is_dir() else (None, 0)
     if source_file is not None and expected is None:
         raise AuthpackError(f"checking against a source needs {metadata.FILE} in {out}")
     pair = (complete or {}).get("layout") == writers.PAIR
@@ -180,19 +176,10 @@ def verify(
         )
     if complete and total != complete["samples"]:
         problems.append(f"expected {complete['samples']} samples, read {total}")
-    if complete and left_out is not None:
-        # what convert reported as bad must be what the metadata lists as left out
-        listed = set(left_out)
-        unlisted = [e["path"] for e in complete.get("errors", []) if e["path"] not in listed]
-        if unlisted:
-            problems.append(
-                f"{len(unlisted)} bad file(s) reported by convert are not listed as left out in "
-                f"{metadata.FILE}, e.g. {', '.join(unlisted[:SHOWN])}"
-            )
     checked = 0
     if source_file is not None:
         checked = _check_source(out, source_file, key, label_column, pair, problems)
-    return VerifyReport(total, dict(counts), problems, checked, len(left_out or []))
+    return VerifyReport(total, dict(counts), problems, checked, left_out)
 
 
 def _source_labels(location, key: str, label_column: str) -> dict:

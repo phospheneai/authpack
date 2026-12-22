@@ -252,29 +252,10 @@ def test_stratify_spreads_classes_across_parts():
     assert parts == c._plan_parts(items, size * 8, stratify=True)  # deterministic
 
 
-def test_pair_keeps_same_named_files_together():
-    c = importlib.import_module("authpack.convert")
-
-    items = _plan_items([10, 10])
-    size = 100 + c.writers.SAMPLE_OVERHEAD
-    parts = c._plan_parts(items, size * 6, pair=True)
-    for part in parts:
-        stems = sorted(k.split("/")[1] for k in part)
-        assert all(stems.count(s) == 2 for s in stems)
-        assert sum(items[k]["label"] == 0 for k in part) == sum(items[k]["label"] == 1 for k in part)
-
-
 @pytest.mark.processes
-def test_pair_end_to_end_and_parquet_input_rejected(tmp_path):
+def test_stratify_on_parquet_input(tmp_path):
     for i in range(4):
         make_image(tmp_path / "in" / "cat" / f"{i}.png", i)
         make_image(tmp_path / "in" / "dog" / f"{i}.jpg", i + 1)
-    result = authpack.convert(
-        tmp_path / "in", tmp_path / "out", classes="cat,dog", pair=True, workers=1, shard_size="2kb"
-    )
-    assert result.samples == 8 and not result.warnings
-    assert authpack.verify(tmp_path / "out").ok
     authpack.convert(tmp_path / "in", tmp_path / "pq", to="parquet", classes="cat,dog", workers=1)
-    with pytest.raises(AuthpackError, match="raw folders"):
-        authpack.convert(tmp_path / "pq", tmp_path / "x", pair=True)
     assert authpack.convert(tmp_path / "pq", tmp_path / "y", stratify=True, workers=1).samples == 8

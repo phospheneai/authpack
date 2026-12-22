@@ -69,7 +69,7 @@ def _check_compatible(datasets: list) -> None:
             ("modality", "type"),
             ("classes", "class names"),
             ("layout", "row layout"),
-            ("pair_classes", "--pair-row classes"),
+            ("pair_classes", "--pair classes"),
         ):
             if other.info.get(key) != first.info.get(key):
                 raise AuthpackError(
@@ -277,8 +277,8 @@ def merge(inputs, output=None, *, index_only: bool = False) -> MergeResult:
     warnings = list(notes)
     if undescribed:
         warnings.append(
-            f"no {metadata.FILE} written: {undescribed[0]} has none (made by an older authpack). "
-            f"Run 'authpack describe {undescribed[0]}' for each such input, then merge again"
+            f"no {metadata.FILE} written: {undescribed[0]} has none (made by authpack 0.0.4 "
+            "or older; convert its source again)"
         )
     if duplicates:
         warnings.append(f"{duplicates} duplicate file(s), kept; the same content appears twice")

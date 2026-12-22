@@ -43,7 +43,7 @@ class _Input:
     expected: int = 0  # samples we expect, before bad files
     extra: list = field(default_factory=list)  # metadata records for rows no worker sees
     layout: str = writers.SINGLE
-    pair_classes: tuple = ()  # with --pair-row: the class of data, then of pair_data
+    pair_classes: tuple = ()  # with --pair: the class of data, then of pair_data
     columns: dict | None = None  # Parquet input with its own column names
     task: dict = field(default_factory=dict)  # more fields for every task
 
@@ -79,7 +79,7 @@ def _class_of(path: str, classes: tuple) -> dict:
     return {"label": classes.index(name), "label_name": name} if name in classes else {}
 
 
-def _read_raw(path: Path, classes, modality, csv, pair_row=None) -> _Input:
+def _read_raw(path: Path, classes, modality, csv, pair=None) -> _Input:
     classes = source.parse_classes(classes)
     folder = source.scan_folder(path, classes, modality, csv)
     items = {
@@ -121,22 +121,22 @@ def _read_raw(path: Path, classes, modality, csv, pair_row=None) -> _Input:
         expected=len(items),
         extra=extra,
     )
-    if pair_row:
-        _make_pair_rows(data, pair_row)
+    if pair:
+        _make_pair_rows(data, pair)
     return data
 
 
-def _make_pair_rows(data: _Input, pair_row) -> None:
+def _make_pair_rows(data: _Input, pair) -> None:
     """Join each file of the first class with its same-named file of the second into one item."""
-    names = source.parse_classes(pair_row)
+    names = source.parse_classes(pair)
     if len(names) != 2 or set(names) != set(data.classes):
         raise AuthpackError(
-            f"--pair-row names the class of each column, e.g. {data.classes[0]},"
+            f"--pair names the class of each column, e.g. {data.classes[0]},"
             f"{data.classes[-1]}: the same two classes as --classes ({', '.join(data.classes)})"
         )
     first, second = names
     rows, unpaired = {}, []
-    for group in _groups(data.items, sorted(data.items), True):
+    for group in _same_names(data.items):
         found = {name: [k for k in group if data.items[k]["label_name"] == name] for name in (first, second)}
         if len(found[first]) == 1 and len(found[second]) == 1:
             a, b = data.items[found[first][0]], data.items[found[second][0]]
@@ -350,12 +350,10 @@ def _read_parquet(location, classes, modality, columns=None, stratify=False) -> 
     return data
 
 
-def _groups(items: dict, keys: list, pair: bool) -> list:
-    """Lists of keys that must share a part: one per item, or one per pair across classes."""
-    if not pair:
-        return [[key] for key in keys]
+def _same_names(items: dict) -> list:
+    """Lists of keys of the files with the same name (and subfolder) in different classes."""
     found = {}
-    for key in keys:  # keys are already in a fixed order, so the groups are too
+    for key in sorted(items):  # a fixed order, so the groups are too
         item = items[key]
         found.setdefault((item["subfolder"], PurePosixPath(key).stem), []).append(key)
     return list(found.values())
@@ -376,17 +374,14 @@ def _interleave(items: dict, groups: list) -> list:
     return [group for _, _, group in ranked]
 
 
-def _plan_parts(items: dict, shard_size: int, stratify: bool = False, pair: bool = False) -> list:
+def _plan_parts(items: dict, shard_size: int, stratify: bool = False) -> list:
     """Shuffle with a fixed seed, then fill one part per shard.
 
-    With stratify, every part gets about the same class mix as the whole dataset. With pair,
-    files with the same name in different class folders (cat/1.png, dog/1.jpg) are kept
-    together, so every part holds the same number of each class.
+    With stratify, every part gets about the same class mix as the whole dataset.
     """
     keys = sorted(items)
-    groups = _groups(items, keys, pair)
-    if stratify or pair:
-        groups = _interleave(items, groups)
+    if stratify:
+        groups = _interleave(items, [[key] for key in keys])
     else:
         random.Random(SEED).shuffle(keys)
         groups = [[key] for key in keys]
@@ -423,19 +418,6 @@ def _plan_windows(items: dict, shard_size: int, stratify: bool) -> list:
     if current:
         parts.append(current)
     return parts
-
-
-def _pair_warnings(data) -> list:
-    groups = _groups(data.items, sorted(data.items), True)
-    classes = len(data.classes)
-    odd = [g for g in groups if len({data.items[k]["label"] for k in g}) < classes]
-    if not odd:
-        return []
-    message = (
-        f"{len(odd)} file(s) have no partner in every class folder, e.g. {odd[0][0]}; "
-        "they are kept, so those parts are not perfectly balanced"
-    )
-    return [message]
 
 
 def _changes(old: dict, new: dict) -> str:
@@ -514,8 +496,7 @@ def convert(
     reserve_memory=None,
     max_errors: int = 100,
     stratify: bool = False,
-    pair: bool = False,
-    pair_row=None,
+    pair=None,
     data_column: str | None = None,
     label_column: str | None = None,
     id_column: str | None = None,
@@ -525,10 +506,9 @@ def convert(
 ) -> ConvertResult:
     """Convert a raw class folder to MDS or Parquet, or Parquet to MDS.
 
-    stratify gives every shard about the dataset's class mix. pair keeps files with the same
-    name in different class folders (cat/1.png, dog/1.jpg) in the same shard, so shards
-    hold equal numbers of each class. pair_row="cat,dog" goes further: each pair becomes one
-    row, the cat file in data and the dog file in pair_data. These need a raw folder.
+    stratify gives every shard about the dataset's class mix (Parquet input: close to it).
+    pair="cat,dog" joins files with the same name in the two class folders (cat/1.png,
+    dog/1.jpg) into one row: the cat file in data, the dog file in pair_data.
 
     Parquet input may be a file, a folder or hf://datasets/<owner>/<name>[/folder]. Parquet
     with its own column names needs data_column (bytes, or a {bytes, path} struct) and
@@ -536,8 +516,8 @@ def convert(
     names a column that identifies each row, and every other column is kept as metadata.
     Each row's id is a hash of the id_column value (or "<file>:<row>") and the file's bytes;
     the value itself is kept unchanged in meta.
-    With pair_data_column and pair_row="cat,dog", each row holds two files: data_column is the
-    cat file and pair_data_column the dog file. stratify works on Parquet input too.
+    With pair_data_column and pair="cat,dog", each row holds two files: data_column is the
+    cat file and pair_data_column the dog file.
 
     check="full" decodes every image completely, catching cut-off files; "header" reads only
     the header, which is much faster.
@@ -574,28 +554,21 @@ def convert(
             raise AuthpackError("Parquet written by authpack can only be converted to mds")
         if csv:
             raise AuthpackError("--csv only applies to a raw folder")
-        if pair:
-            raise AuthpackError(
-                "--pair is for raw folders; for Parquet whose rows hold both files, use "
-                "--pair-data-column with --pair-row"
-            )
         columns = None
         if data_column:
             columns = {"data": data_column, "label": label_column or "label", "id": id_column}
-            if pair_data_column or pair_row:
-                columns.update(_pair_columns(classes, pair_row, pair_data_column, label_column))
-        elif pair_row:
-            raise AuthpackError("--pair-row with Parquet input needs --data-column and --pair-data-column")
+            if pair_data_column or pair:
+                columns.update(_pair_columns(classes, pair, pair_data_column, label_column))
+        elif pair:
+            raise AuthpackError("--pair with Parquet input needs --data-column and --pair-data-column")
         data = _read_parquet(path, classes, modality, columns, stratify)
     elif data_column:
         raise AuthpackError("--data-column is for Parquet input")
     else:
-        data = _read_raw(path, classes, modality, csv, pair_row)
+        data = _read_raw(path, classes, modality, csv, pair)
     settings = {}
     if stratify:
         settings["stratify"] = True
-    if pair:
-        settings["pair"] = True
     if data.layout == writers.PAIR and data.pair_classes:
         settings["pair_row"] = list(data.pair_classes)
     if data.columns:
@@ -605,15 +578,12 @@ def convert(
     data.task["check"] = check
     if stratify:
         data.task["stratify"] = True
-    if pair and not pair_row:
-        data.warnings.extend(_pair_warnings(data))
     return execute(
         data,
         out,
         to=to,
         shard_size=shard_size,
         stratify=stratify,
-        pair=pair,
         resume=resume,
         workers=workers,
         reserve_memory=reserve_memory,
@@ -623,16 +593,16 @@ def convert(
     )
 
 
-def _pair_columns(classes, pair_row, pair_data_column, label_column) -> dict:
-    if not (pair_row and pair_data_column):
-        raise AuthpackError("--pair-data-column and --pair-row go together")
+def _pair_columns(classes, pair, pair_data_column, label_column) -> dict:
+    if not (pair and pair_data_column):
+        raise AuthpackError("--pair-data-column and --pair go together")
     if label_column:
-        raise AuthpackError("with --pair-row each column's class is fixed, so --label-column isn't used")
+        raise AuthpackError("with --pair each column's class is fixed, so --label-column isn't used")
     given = source.parse_classes(classes)
-    names = source.parse_classes(pair_row)
+    names = source.parse_classes(pair)
     if len(names) != 2 or set(names) != set(given):
         raise AuthpackError(
-            f"--pair-row names the class of each column, e.g. {given[0]},{given[-1]}: the same "
+            f"--pair names the class of each column, e.g. {given[0]},{given[-1]}: the same "
             f"two classes as --classes ({', '.join(given)})"
         )
     return {"label": None, "pair_data": pair_data_column, "pair_classes": list(names)}
@@ -645,7 +615,6 @@ def execute(
     to: str,
     shard_size,
     stratify: bool,
-    pair: bool,
     resume: bool,
     workers,
     reserve_memory,
@@ -706,7 +675,7 @@ def execute(
             if data.kind == "parquet":
                 parts = _plan_windows(data.items, shard, stratify)
             else:
-                parts = _plan_parts(data.items, shard, stratify, pair)
+                parts = _plan_parts(data.items, shard, stratify)
             writers.write_json(plan_file, {**plan, "parts": parts})
         return _run(data, out, to, shard, parts, workers, reserve_memory, max_errors, progress)
 
