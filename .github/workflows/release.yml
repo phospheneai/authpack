@@ -72,6 +72,17 @@ jobs:
           echo "version=$new" >> "$GITHUB_OUTPUT"
           echo "Releasing $new"
 
+      # Before building, so the README on PyPI shows the version too.
+      - name: Write the version into the docs
+        if: steps.token.outputs.present
+        run: |
+          v=${{ steps.version.outputs.version }}
+          semver='[0-9]+\.[0-9]+\.[0-9]+'
+          sed -i -E "s/(# latest, )$semver/\1$v/; s/(authpack==)$semver/\1$v/" README.md
+          sed -i -E "s/^Version $semver\.$/Version $v./" docs/API.md
+          grep -q "authpack==$v" README.md || echo "::warning::README.md has no 'authpack==' line to update"
+          grep -q "^Version $v\.$" docs/API.md || echo "::warning::docs/API.md has no 'Version' line to update"
+
       - name: Build
         if: steps.token.outputs.present
         run: |
@@ -100,8 +111,8 @@ jobs:
 
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          if ! git diff --quiet src/authpack/__init__.py; then
-            git add src/authpack/__init__.py
+          if ! git diff --quiet src/authpack/__init__.py README.md docs/API.md; then
+            git add src/authpack/__init__.py README.md docs/API.md
             git commit -m "chore: release $v [skip ci]"
           fi
           git tag -a "$v" -m "authpack $v" -m "$(cat RELEASE_NOTES.md)"
