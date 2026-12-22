@@ -1,5 +1,6 @@
 """Finding the input: a raw class folder, or Parquet files."""
 
+import contextlib
 import csv
 import os
 import unicodedata
@@ -29,6 +30,7 @@ class RawFolder:
     empty: list = field(default_factory=list)  # paths of empty media files
     modality: str = ""
     csv_rows: dict = field(default_factory=dict)  # path -> metadata
+    csv_unmatched: dict = field(default_factory=dict)  # CSV rows that match no file
     warnings: list = field(default_factory=list)
 
 
@@ -66,6 +68,12 @@ def _normalized(path: str) -> str:
     return unicodedata.normalize("NFC", path)
 
 
+def normalized_path(text: str) -> str:
+    """A path from a CSV as authpack writes paths: forward slashes, no ./, NFC."""
+    text = text.strip().replace("\\", "/")
+    return _normalized(os.path.normpath(text).replace(os.sep, "/"))
+
+
 def read_csv(path: Path) -> dict:
     """Metadata by relative path. Empty cells are left out."""
     if not path.is_file():
@@ -77,8 +85,7 @@ def read_csv(path: Path) -> dict:
             if "path" not in (reader.fieldnames or []):
                 raise AuthpackError(f"{path} needs a 'path' column, relative to the input folder")
             for row in reader:
-                key = (row.pop("path") or "").strip().replace("\\", "/")
-                key = _normalized(os.path.normpath(key).replace(os.sep, "/"))
+                key = normalized_path(row.pop("path") or "")
                 if key == ".":
                     continue
                 if key in rows:
@@ -157,6 +164,7 @@ def scan_folder(root, classes, modality=None, csv_path=None) -> RawFolder:
         names = {_normalized(path): path for path in known}
         unmatched = [key for key in rows if key not in names]
         result.csv_rows = {names[key]: row for key, row in rows.items() if key in names}
+        result.csv_unmatched = {key: rows[key] for key in unmatched}
         if unmatched:
             result.warnings.append(
                 f"{len(unmatched)} CSV row(s) match no file, for example {unmatched[0]!r}"
@@ -175,3 +183,84 @@ def scan_folder(root, classes, modality=None, csv_path=None) -> RawFolder:
                 f"for example {disagree[0]!r}"
             )
     return result
+
+
+# Parquet input, on disk or in a Hugging Face dataset repository (hf://datasets/<owner>/<name>)
+
+def _hidden(name: str) -> bool:
+    """Files and folders starting with "." or "_" are not data, as pyarrow and pandas treat them."""
+    return any(part.startswith((".", "_")) for part in name.split("/"))
+
+
+def is_remote(location) -> bool:
+    return str(location).lower().startswith("hf://")
+
+
+def _hub_path(location: str) -> str:
+    path = str(location)[len("hf://") :].strip("/")
+    if not path.startswith("datasets/"):
+        path = "datasets/" + path
+    if len([p for p in path.split("/") if p]) < 3:
+        raise AuthpackError("use hf://datasets/<owner>/<name>[/folder or file.parquet]")
+    return path
+
+
+def _hub():
+    from huggingface_hub import HfFileSystem
+
+    return HfFileSystem()
+
+
+def parquet_files(location) -> tuple:
+    """(folder, [(name, stamp)]) for a Parquet file or a folder of them.
+
+    Files whose name (or a folder in their path) starts with "." or "_" are left out.
+
+    A stamp changes when the file changes: size and mtime on disk, size and hash on the Hub.
+    """
+    if is_remote(location):
+        fs, path = _hub(), _hub_path(location)
+        try:
+            if path.lower().endswith(".parquet"):
+                info = fs.info(path)
+                folder, found = path.rsplit("/", 1)[0], {path: info}
+            else:
+                folder, found = path, fs.find(path, detail=True)
+        except FileNotFoundError as err:
+            raise AuthpackError(f"input not found: {location}") from err
+        except Exception as err:
+            raise AuthpackError(f"cannot list {location}: {type(err).__name__}: {err}") from err
+        files = []
+        for full, info in sorted(found.items()):
+            name = full[len(folder) + 1 :]
+            if not name.lower().endswith(".parquet") or info.get("type") == "directory":
+                continue
+            if _hidden(name):
+                continue
+            digest = (info.get("lfs") or {}).get("sha256") or info.get("blob_id")
+            files.append((name, [info.get("size"), digest]))
+        return "hf://" + folder, files
+    path = Path(location)
+    if path.is_file():
+        found = [path] if path.suffix.lower() == ".parquet" else []
+        folder = path.parent
+    elif path.is_dir():
+        found = sorted(p for p in path.glob("*.parquet") if p.is_file() and not _hidden(p.name))
+        folder = path
+    else:
+        found, folder = [], path
+    return folder, [(p.name, [p.stat().st_size, p.stat().st_mtime_ns]) for p in found]
+
+
+@contextlib.contextmanager
+def open_parquet(folder, name: str):
+    """A pyarrow ParquetFile, closed afterwards. Remote files are read in ranges, not saved."""
+    import pyarrow.parquet as pq
+
+    if is_remote(folder):
+        with _hub().open(f"{_hub_path(folder)}/{name}", "rb", block_size=8 << 20) as handle:
+            with pq.ParquetFile(handle) as parquet:
+                yield parquet
+        return
+    with pq.ParquetFile(Path(folder) / name) as parquet:
+        yield parquet

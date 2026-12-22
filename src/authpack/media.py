@@ -50,17 +50,56 @@ def detect_modality(path: str, source) -> str:
         return EXTENSION_MODALITY[ext]  # unreadable: probe() reports it
 
 
-def probe(source, modality: str) -> dict:
+_IMAGE_FORMATS = {"jpeg": "jpg", "mpo": "jpg", "png": "png", "webp": "webp", "bmp": "bmp", "tiff": "tiff"}
+
+
+def sniff(data: bytes) -> tuple:
+    """(extension, modality) from a file's bytes, for input that has no file name.
+
+    Raises ValueError if the bytes are not a supported image, video or audio file.
+    """
+    from PIL import Image
+
+    try:
+        with Image.open(io.BytesIO(data)) as image:
+            ext = _IMAGE_FORMATS.get((image.format or "").lower())
+        if ext:
+            return ext, IMAGE
+    except Exception:
+        pass
+    import av
+
+    try:
+        with av.open(io.BytesIO(data)) as container:
+            names = set(container.format.name.split(","))
+            video = bool(_video_streams(container))
+    except Exception as err:
+        raise ValueError("not a supported image, video or audio file") from err
+    if names & {"matroska", "webm"}:
+        ext = "mkv" if video else "webm"
+    elif names & {"mov", "mp4"}:
+        ext = "mp4" if video else "m4a"
+    else:
+        found = names & {"avi", "wav", "mp3", "flac", "ogg"}
+        if not found:
+            raise ValueError(f"unsupported container: {container.format.name}")
+        ext = found.pop()
+    return ext, VIDEO if video else AUDIO
+
+
+def probe(source, modality: str, full: bool = True) -> dict:
     """Read technical metadata from bytes or a path. Raises if the file can't be read.
 
-    Images are decoded completely; for audio and video only the header is read.
+    Images are decoded completely, unless full is False: then only the header is read, which
+    is much faster but lets a cut-off image pass. For audio and video only the header is read.
     """
     if modality == IMAGE:
         from PIL import Image
 
         with Image.open(_open_target(source)) as image:
             width, height = image.size
-            image.load()  # decode it all: a truncated file would otherwise pass
+            if full:
+                image.load()  # decode it all: a truncated file would otherwise pass
         return {"width": width, "height": height}
 
     import av

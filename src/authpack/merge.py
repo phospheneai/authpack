@@ -7,7 +7,7 @@ from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from authpack import writers
+from authpack import metadata, writers
 from authpack.errors import AuthpackError
 
 
@@ -49,7 +49,7 @@ def load_dataset(path: Path) -> _Dataset:
             shards = json.loads((path / "index.json").read_text())["shards"]
             files = [(writers.raw_shard_path(path, shard), shard) for shard in shards]
         else:
-            files = [(file, None) for file in sorted(path.glob("*.parquet"))]
+            files = [(file, None) for file in sorted(path.glob("part-*.parquet"))]
     except (OSError, ValueError, KeyError, TypeError) as err:
         raise AuthpackError(f"{path} is damaged: {err}") from err
     if len(samples) != info["samples"]:
@@ -63,11 +63,17 @@ def load_dataset(path: Path) -> _Dataset:
 def _check_compatible(datasets: list) -> None:
     first = datasets[0]
     for other in datasets[1:]:
-        for key, name in (("format", "format"), ("modality", "type"), ("classes", "class names")):
-            if other.info[key] != first.info[key]:
+        for key, name in (
+            ("format", "format"),
+            ("modality", "type"),
+            ("classes", "class names"),
+            ("layout", "row layout"),
+            ("pair_classes", "--pair-row classes"),
+        ):
+            if other.info.get(key) != first.info.get(key):
                 raise AuthpackError(
-                    f"cannot merge, the {name} differs: {first.path} has {first.info[key]}, "
-                    f"{other.path} has {other.info[key]}"
+                    f"cannot merge, the {name} differs: {first.path} has {first.info.get(key)}, "
+                    f"{other.path} has {other.info.get(key)}"
                 )
 
 
@@ -85,21 +91,47 @@ def _check_paths(inputs: list, out: Path) -> None:
         raise AuthpackError(f"{out} already exists and isn't empty; choose a new folder")
 
 
-def _copy_files(datasets: list, temporary: Path, fmt: str) -> list:
-    """Copy every data file under a new part name. Returns the MDS index entries."""
-    shards, number = [], 0
+def _copy_files(datasets: list, temporary: Path, fmt: str) -> tuple:
+    """Copy every data file under a new part name.
+
+    Returns the MDS index entries, and for each dataset a map from its shard names to the new ones.
+    """
+    shards, renames, number = [], [], 0
     for dataset in datasets:
+        renamed = {}
         for file, shard in dataset.files:
             name = writers.part_name(number, fmt)
             number += 1
             if fmt == "parquet":
                 shutil.copyfile(file, temporary / name)
+                renamed[file.name] = name
                 continue
             (temporary / name).mkdir()
             shutil.copyfile(file, temporary / name / file.name)
+            renamed[shard["raw_data"]["basename"]] = f"{name}/{file.name}"
             shard["raw_data"]["basename"] = f"{name}/{file.name}"
             shards.append(shard)
-    return shards
+        renames.append(renamed)
+    return shards, renames
+
+
+def _offsets(datasets: list) -> list:
+    offsets, total = [], 0
+    for dataset in datasets:
+        offsets.append(total)
+        total += dataset.info["samples"]
+    return offsets
+
+
+def _join_metadata(datasets: list, out: Path, renames: list) -> list:
+    sources = [
+        (metadata.find(dataset.path), offset, rename.__getitem__)
+        for dataset, offset, rename in zip(datasets, _offsets(datasets), renames, strict=True)
+    ]
+    try:
+        return metadata.join(out, sources)
+    except (OSError, ValueError, KeyError) as err:
+        raise AuthpackError(f"cannot join the {metadata.FILE} files: {err}") from err
 
 
 def _common_parent(paths: list) -> Path:
@@ -133,26 +165,31 @@ def _check_index_paths(inputs: list, out: Path) -> None:
         )
 
 
-def _write_index(datasets: list, out: Path, samples: list, info: dict) -> None:
+def _write_index(datasets: list, out: Path, samples: list, info: dict, described: bool) -> list:
     """Write an index over the datasets where they are. No data file is copied or changed."""
     target = out.resolve()
-    shards = []
+    shards, renames = [], []
     for dataset in datasets:
         prefix = dataset.path.resolve().relative_to(target).as_posix()
+        renamed = {}
         for _, shard in dataset.files:
             raw = shard["raw_data"]
+            renamed[raw["basename"]] = f"{prefix}/{raw['basename']}"
             shards.append({**shard, "raw_data": {**raw, "basename": f"{prefix}/{raw['basename']}"}})
+        renames.append(renamed)
     state = target / ".authpack"
     (state / "done").mkdir(parents=True, exist_ok=True)
     (state / "index-only").touch()
     writers.write_json(state / "done" / "0.json", {"samples": samples})
+    notes = _join_metadata(datasets, target, renames) if described else []
     writers.write_json(target / "index.json", {"version": 2, "shards": shards})
     writers.write_json(state / "complete.json", info)  # last: marks the merge as finished
+    return notes
 
 
 def _copy_dataset(
-    datasets: list, paths: list, out: Path, samples: list, info: dict
-) -> None:
+    datasets: list, paths: list, out: Path, samples: list, info: dict, described: bool
+) -> list:
     """Copy every data file into a new folder."""
     fmt = info["format"]
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -167,7 +204,8 @@ def _copy_dataset(
         temporary = Path(staging) / "dataset"
         state = temporary / ".authpack"
         (state / "done").mkdir(parents=True)
-        shards = _copy_files(datasets, temporary, fmt)
+        shards, renames = _copy_files(datasets, temporary, fmt)
+        notes = _join_metadata(datasets, temporary, renames) if described else []
         if fmt == "mds":
             writers.write_json(temporary / "index.json", {"version": 2, "shards": shards})
         writers.write_json(state / "done" / "0.json", {"samples": samples})
@@ -180,6 +218,7 @@ def _copy_dataset(
             temporary.rename(out)
         except OSError as err:
             raise AuthpackError(f"cannot publish the merged dataset at {out}: {err}") from err
+    return notes
 
 
 def merge(inputs, output=None, *, index_only: bool = False) -> MergeResult:
@@ -219,16 +258,26 @@ def merge(inputs, output=None, *, index_only: bool = False) -> MergeResult:
         "errors": [],
         "merged_from": [path.resolve().name for path in paths],
     }
+    for key in ("layout", "pair_classes"):
+        if key in datasets[0].info:
+            info[key] = datasets[0].info[key]
+    undescribed = [d.path for d in datasets if metadata.find(d.path) is None]
+    described = not undescribed
     if not index_only:
-        _copy_dataset(datasets, paths, out, samples, info)
+        notes = _copy_dataset(datasets, paths, out, samples, info, described)
     elif fmt != "mds":
         raise AuthpackError(
             "--index-only is for MDS. Parquet needs no index: give your reader both folders"
         )
     else:
-        _write_index(datasets, out, samples, {**info, "index_only": True})
+        notes = _write_index(datasets, out, samples, {**info, "index_only": True}, described)
 
-    warnings = []
+    warnings = list(notes)
+    if undescribed:
+        warnings.append(
+            f"no {metadata.FILE} written: {undescribed[0]} has none (made by an older authpack). "
+            f"Run 'authpack describe {undescribed[0]}' for each such input, then merge again"
+        )
     if duplicates:
         warnings.append(f"{duplicates} duplicate file(s), kept; the same content appears twice")
     return MergeResult(out, len(samples), info["modality"], fmt, duplicates, warnings)

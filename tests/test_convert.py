@@ -275,5 +275,6 @@ def test_pair_end_to_end_and_parquet_input_rejected(tmp_path):
     assert result.samples == 8 and not result.warnings
     assert authpack.verify(tmp_path / "out").ok
     authpack.convert(tmp_path / "in", tmp_path / "pq", to="parquet", classes="cat,dog", workers=1)
-    with pytest.raises(AuthpackError, match="raw folder"):
-        authpack.convert(tmp_path / "pq", tmp_path / "x", stratify=True)
+    with pytest.raises(AuthpackError, match="raw folders"):
+        authpack.convert(tmp_path / "pq", tmp_path / "x", pair=True)
+    assert authpack.convert(tmp_path / "pq", tmp_path / "y", stratify=True, workers=1).samples == 8

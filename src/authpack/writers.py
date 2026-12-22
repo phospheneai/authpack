@@ -15,8 +15,28 @@ MDS_COLUMNS = {
     "label_name": "str",
     "meta": "json",
 }
+# a pair row also holds a second file, from the class named second in --pair-row
+PAIR_COLUMNS = {
+    **MDS_COLUMNS,
+    "pair_id": "str",
+    "pair_sha256": "str",
+    "pair_data": "bytes",
+    "pair_ext": "str",
+    "pair_label": "int",
+    "pair_label_name": "str",
+    "pair_meta": "json",
+}
+SINGLE, PAIR = "single", "pair"
 ROW_GROUP_BYTES = 100 << 20
 SAMPLE_OVERHEAD = 1024  # rough bytes per sample for everything except the data
+
+
+def columns(layout: str) -> dict:
+    return PAIR_COLUMNS if layout == PAIR else MDS_COLUMNS
+
+
+def sample_bytes(sample: dict) -> int:
+    return len(sample["data"]) + len(sample.get("pair_data") or b"")
 
 
 def part_name(index: int, fmt: str) -> str:
@@ -57,11 +77,11 @@ def remove(path: Path) -> None:
 
 
 class MdsPart:
-    def __init__(self, path: Path, shard_size: int, classes: tuple):
+    def __init__(self, path: Path, shard_size: int, classes: tuple, layout: str = SINGLE):
         from streaming import MDSWriter
 
         self.writer = MDSWriter(
-            out=str(path), columns=MDS_COLUMNS, compression=None, size_limit=shard_size
+            out=str(path), columns=columns(layout), compression=None, size_limit=shard_size
         )
 
     def write(self, sample: dict) -> None:
@@ -72,13 +92,14 @@ class MdsPart:
 
 
 class ParquetPart:
-    def __init__(self, path: Path, shard_size: int, classes: tuple):
+    def __init__(self, path: Path, shard_size: int, classes: tuple, layout: str = SINGLE):
         import pyarrow as pa
         import pyarrow.parquet as pq
 
         types = {"str": pa.string(), "bytes": pa.large_binary(), "int": pa.int64()}
+        self.json = [name for name, kind in columns(layout).items() if kind == "json"]
         self.schema = pa.schema(
-            [(name, types.get(kind, pa.string())) for name, kind in MDS_COLUMNS.items()],
+            [(name, types.get(kind, pa.string())) for name, kind in columns(layout).items()],
             metadata={"authpack.classes": json.dumps(list(classes))},
         )
         self.writer = pq.ParquetWriter(str(path), self.schema, compression="none")
@@ -87,10 +108,10 @@ class ParquetPart:
     def write(self, sample: dict) -> None:
         # close the group before it passes the limit: a group slightly over the MDS shard size
         # would turn into a full shard plus a tiny one when converted
-        size = len(sample["data"]) + SAMPLE_OVERHEAD
+        size = sample_bytes(sample) + SAMPLE_OVERHEAD
         if self.bytes + size > ROW_GROUP_BYTES:
             self._flush()
-        self.rows.append({**sample, "meta": json.dumps(sample["meta"])})
+        self.rows.append({**sample, **{name: json.dumps(sample[name]) for name in self.json}})
         self.bytes += size
 
     def _flush(self) -> None:

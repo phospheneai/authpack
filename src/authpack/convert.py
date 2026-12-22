@@ -8,12 +8,14 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 
-from authpack import media, runner, source, writers
+from authpack import media, metadata, runner, source, writers
 from authpack.errors import AuthpackError
 
 FORMATS = ("mds", "parquet")
 SHARD_SIZES = {media.IMAGE: 100 << 20, media.AUDIO: 100 << 20, media.VIDEO: 256 << 20}
 SEED = 42
+WINDOW = 4  # a part of Parquet input holds about this many shards, from several row groups
+CHECKS = ("full", "header")
 
 
 @dataclass
@@ -39,6 +41,11 @@ class _Input:
     empty: list = field(default_factory=list)
     warnings: list = field(default_factory=list)
     expected: int = 0  # samples we expect, before bad files
+    extra: list = field(default_factory=list)  # metadata records for rows no worker sees
+    layout: str = writers.SINGLE
+    pair_classes: tuple = ()  # with --pair-row: the class of data, then of pair_data
+    columns: dict | None = None  # Parquet input with its own column names
+    task: dict = field(default_factory=dict)  # more fields for every task
 
 
 def parse_size(value, minimum: int = 1) -> int:
@@ -55,26 +62,24 @@ def parse_size(value, minimum: int = 1) -> int:
     return number
 
 
-def _parquet_files(path: Path) -> list:
-    if path.is_file():
-        return [path] if path.suffix.lower() == ".parquet" else []
-    if path.is_dir():
-        return sorted(
-            p for p in path.glob("*.parquet") if p.is_file() and not p.name.startswith(".")
-        )
-    return []
-
-
-def _is_parquet_input(path: Path) -> bool:
+def _is_parquet_input(location) -> bool:
+    if source.is_remote(location):
+        return True
+    path = Path(location)
     if path.is_file():
         return path.suffix.lower() == ".parquet"
-    if not _parquet_files(path):
+    if not source.parquet_files(path)[1]:
         return False
     # class folders mean a raw folder that happens to hold a Parquet file
     return not any(p.is_dir() and not p.name.startswith(".") for p in path.iterdir())
 
 
-def _read_raw(path: Path, classes, modality, csv) -> _Input:
+def _class_of(path: str, classes: tuple) -> dict:
+    name = path.split("/")[0].lower()
+    return {"label": classes.index(name), "label_name": name} if name in classes else {}
+
+
+def _read_raw(path: Path, classes, modality, csv, pair_row=None) -> _Input:
     classes = source.parse_classes(classes)
     folder = source.scan_folder(path, classes, modality, csv)
     items = {
@@ -93,8 +98,17 @@ def _read_raw(path: Path, classes, modality, csv) -> _Input:
     unsupported = len(folder.skipped)
     if unsupported:
         warnings.append(f"{unsupported} file(s) skipped; run 'authpack scan' to list them")
+    extra = [
+        metadata.error_record(p, "empty file", **_class_of(p, classes)) for p in folder.empty
+    ]
+    extra += [
+        metadata.error_record(p, why, **_class_of(p, classes)) for p, why in folder.skipped.items()
+    ]
+    extra += [
+        metadata.error_record(p, "no such file", meta=row) for p, row in folder.csv_unmatched.items()
+    ]
     rows = json.dumps(folder.csv_rows, sort_keys=True)
-    return _Input(
+    data = _Input(
         kind="raw",
         root=folder.root.resolve(),
         modality=folder.modality,
@@ -105,60 +119,215 @@ def _read_raw(path: Path, classes, modality, csv) -> _Input:
         empty=folder.empty,
         warnings=warnings,
         expected=len(items),
+        extra=extra,
     )
+    if pair_row:
+        _make_pair_rows(data, pair_row)
+    return data
 
 
-def _read_parquet(path: Path, classes, modality) -> _Input:
-    import pyarrow.parquet as pq
+def _make_pair_rows(data: _Input, pair_row) -> None:
+    """Join each file of the first class with its same-named file of the second into one item."""
+    names = source.parse_classes(pair_row)
+    if len(names) != 2 or set(names) != set(data.classes):
+        raise AuthpackError(
+            f"--pair-row names the class of each column, e.g. {data.classes[0]},"
+            f"{data.classes[-1]}: the same two classes as --classes ({', '.join(data.classes)})"
+        )
+    first, second = names
+    rows, unpaired = {}, []
+    for group in _groups(data.items, sorted(data.items), True):
+        found = {name: [k for k in group if data.items[k]["label_name"] == name] for name in (first, second)}
+        if len(found[first]) == 1 and len(found[second]) == 1:
+            a, b = data.items[found[first][0]], data.items[found[second][0]]
+            rows[a["path"]] = {**a, "size": a["size"] + b["size"], "pair": b}
+            continue
+        if not found[first] or not found[second]:
+            missing = second if found[first] else first
+            reason = f"no file with the same name in {missing}"
+        else:
+            reason = "more than one file with this name in a class"
+        for key in group:
+            item = data.items[key]
+            unpaired.append(
+                metadata.error_record(
+                    key, reason, label=item["label"], label_name=item["label_name"], meta=item["meta"]
+                )
+            )
+    if not rows:
+        raise AuthpackError(f"no pairs found: no file in {first} has a same-named file in {second}")
+    if unpaired:
+        data.warnings.append(
+            f"{len(unpaired)} file(s) have no single partner and are left out, e.g. "
+            f"{unpaired[0]['source']}; see the metadata file"
+        )
+    data.items, data.expected = rows, len(rows)
+    data.extra += unpaired
+    data.layout, data.pair_classes = writers.PAIR, (first, second)
 
-    folder = path if path.is_dir() else path.parent
-    state = path / ".authpack"
-    if state.exists() and not (state / "complete.json").exists():
-        raise AuthpackError(f"{path} is an unfinished conversion; finish it first")
+
+def _first_file(folder, files: list, column: str) -> tuple:
+    """(extension, modality) of the first file in a data column."""
+    from authpack.worker import file_bytes, file_type
+
+    for name, _ in files:
+        with source.open_parquet(folder, name) as parquet:
+            for batch in parquet.iter_batches(batch_size=16, columns=[column]):
+                for value in batch.column(0).to_pylist():
+                    try:
+                        return file_type(*file_bytes(value))
+                    except ValueError:
+                        continue
+    raise AuthpackError(f"no readable file in the column {column!r}; pass --modality")
+
+
+def _holds_binary(kind) -> bool:
+    import pyarrow as pa
+
+    if pa.types.is_binary(kind) or pa.types.is_large_binary(kind):
+        return True
+    if pa.types.is_struct(kind):
+        return any(_holds_binary(kind.field(i).type) for i in range(kind.num_fields))
+    if pa.types.is_list(kind) or pa.types.is_large_list(kind):
+        return _holds_binary(kind.value_type)
+    return False
+
+
+def _label_mix(data: _Input, column: str) -> None:
+    """Give each row group the label most of its rows have, for --stratify."""
+    from collections import Counter
+
+    from authpack.worker import label_of
+
+    by_file = {}
+    for item in data.items.values():
+        by_file.setdefault(item["file"], []).append(item)
+    for name, items in by_file.items():
+        with source.open_parquet(data.root, name) as parquet:
+            for item in items:
+                values = parquet.read_row_group(item["row_group"], columns=[column])
+                counts = Counter()
+                for value in values.column(0).to_pylist():
+                    try:
+                        counts[label_of(value, data.classes)[0]] += 1
+                    except ValueError:
+                        pass
+                item["label"] = counts.most_common(1)[0][0] if counts else -1
+                item["subfolder"] = ""
+
+
+def _read_parquet(location, classes, modality, columns=None, stratify=False) -> _Input:
+    folder, files = source.parquet_files(location)
+    if not source.is_remote(location):
+        state = Path(location) / ".authpack"
+        if state.exists() and not (state / "complete.json").exists():
+            raise AuthpackError(f"{location} is an unfinished conversion; finish it first")
+    if not files:
+        raise AuthpackError(f"no Parquet files in {location}")
     given = source.parse_classes(classes) if classes else None
-    items, stamps, found, stored, expected = {}, {}, set(), set(), 0
-    for file in _parquet_files(path):
+    items, stamps, found, stored, layouts, expected = {}, {}, set(), set(), set(), 0
+    dropped, added = set(), set()
+    for name, stamp in files:
         try:
-            with pq.ParquetFile(file) as parquet:
+            with source.open_parquet(folder, name) as parquet:
                 schema = parquet.schema_arrow
-                missing = set(writers.MDS_COLUMNS) - set(schema.names)
-                if missing:
-                    raise AuthpackError(f"{file} lacks the column(s) {', '.join(sorted(missing))}")
-                for batch in parquet.iter_batches(columns=["modality"]):
-                    found.update(batch.column(0).to_pylist())
-                value = (schema.metadata or {}).get(b"authpack.classes")
-                if value is not None:
-                    names = json.loads(value)
-                    if not isinstance(names, list) or any(
-                        not isinstance(name, str) or not name.strip() for name in names
-                    ):
-                        raise ValueError("authpack.classes must be a list of non-empty class names")
-                    stored.add(source.parse_classes(names))
+                if columns:
+                    wanted = [columns[k] for k in ("data", "label", "id", "pair_data") if columns.get(k)]
+                    missing = [c for c in wanted if c not in schema.names]
+                    if missing:
+                        raise AuthpackError(
+                            f"{name} has no column {missing[0]!r}; its columns are "
+                            f"{', '.join(schema.names)}"
+                        )
+                    dropped.update(
+                        field.name
+                        for field in schema
+                        if field.name not in wanted and _holds_binary(field.type)
+                    )
+                else:
+                    layout = writers.PAIR if "pair_data" in schema.names else writers.SINGLE
+                    missing = set(writers.columns(layout)) - set(schema.names)
+                    if missing:
+                        raise AuthpackError(
+                            f"{name} lacks the column(s) {', '.join(sorted(missing))}. For "
+                            "Parquet with other column names, pass --data-column"
+                        )
+                    layouts.add(layout)
+                    added.update(n for n in schema.names if n not in writers.columns(layout))
+                    for batch in parquet.iter_batches(columns=["modality"]):
+                        found.update(batch.column(0).to_pylist())
+                    value = (schema.metadata or {}).get(b"authpack.classes")
+                    if value is not None:
+                        names = json.loads(value)
+                        if not isinstance(names, list) or any(
+                            not isinstance(n, str) or not n.strip() for n in names
+                        ):
+                            raise ValueError(
+                                "authpack.classes must be a list of non-empty class names"
+                            )
+                        stored.add(source.parse_classes(names))
+                first = 0
                 for group in range(parquet.num_row_groups):
                     info = parquet.metadata.row_group(group)
-                    key = f"{file.name}#{group}"
+                    key = f"{name}#{group}"
                     items[key] = {
                         "path": key,
-                        "file": file.name,
+                        "file": name,
                         "row_group": group,
+                        "first_row": first,
+                        "rows": info.num_rows,
                         "size": info.total_byte_size,
                     }
-                    expected += info.num_rows
+                    first += info.num_rows
+                expected += first
         except AuthpackError:
             raise
         except Exception as err:
-            raise AuthpackError(f"cannot read {file}: {err}") from err
-        stat = file.stat()
-        stamps[file.name] = [stat.st_size, stat.st_mtime_ns]
+            raise AuthpackError(f"cannot read {name}: {type(err).__name__}: {err}") from err
+        stamps[name] = stamp
     if not expected:
-        raise AuthpackError(f"no rows in the Parquet input {path}")
+        raise AuthpackError(f"no rows in the Parquet input {location}")
+    root = folder if source.is_remote(folder) else Path(folder).resolve()
+    notes = []
+    if dropped:
+        notes.append(
+            f"column(s) {', '.join(sorted(dropped))} hold binary data and are not kept; "
+            "only --data-column (and --pair-data-column) are"
+        )
+    if added:
+        notes.append(
+            f"column(s) {', '.join(sorted(added))} are not authpack's own; they are kept in meta "
+            "(where meta already has the same key, meta's value wins)"
+        )
+    if columns:
+        if not given:
+            raise AuthpackError("pass --classes, in label order, to read the label column")
+        kind = modality or _first_file(folder, files, columns["data"])[1]
+        data = _Input(
+            kind="parquet",
+            root=root,
+            modality=kind,
+            classes=given,
+            items=items,
+            stamps=stamps,
+            expected=expected,
+            columns=columns,
+            warnings=notes,
+        )
+        if columns.get("pair_data"):
+            data.layout, data.pair_classes = writers.PAIR, tuple(columns["pair_classes"])
+        elif stratify:
+            _label_mix(data, columns["label"])
+        return data
     unsupported = found.difference(media.MODALITIES)
     if unsupported:
         kinds = ", ".join(sorted(map(repr, unsupported)))
-        raise AuthpackError(f"{path} has unsupported Parquet modalities: {kinds}")
+        raise AuthpackError(f"{location} has unsupported Parquet modalities: {kinds}")
     if len(found) != 1:
         kinds = ", ".join(sorted(map(str, found)))
         raise AuthpackError(f"one conversion takes one type, but this input has {kinds}")
+    if len(layouts) != 1:
+        raise AuthpackError("some of these Parquet files hold pair rows and some don't")
     kind = found.pop()
     if modality and kind != modality:
         raise AuthpackError(f"expected only {modality}, but the Parquet input holds {kind}")
@@ -167,15 +336,20 @@ def _read_parquet(path: Path, classes, modality) -> _Input:
     chosen = stored.pop() if stored else given
     if not chosen:
         raise AuthpackError("these Parquet files don't record their class names; pass --classes")
-    return _Input(
+    data = _Input(
         kind="parquet",
-        root=folder.resolve(),
+        root=root,
         modality=kind,
         classes=chosen,
         items=items,
         stamps=stamps,
         expected=expected,
+        layout=layouts.pop(),
+        warnings=notes,
     )
+    if stratify and data.layout == writers.SINGLE:
+        _label_mix(data, "label")
+    return data
 
 
 def _groups(items: dict, keys: list, pair: bool) -> list:
@@ -225,6 +399,28 @@ def _plan_parts(items: dict, shard_size: int, stratify: bool = False, pair: bool
             parts.append(current)
             current, total = [], 0
         current.extend(group)
+        total += size
+    if current:
+        parts.append(current)
+    return parts
+
+
+def _plan_windows(items: dict, shard_size: int, stratify: bool) -> list:
+    """Parts of Parquet input: several row groups each, so a part mixes rows from different parts
+    of the input. With stratify, row groups are dealt so each part's class mix is near the
+    dataset's; the worker then interleaves the classes inside the part."""
+    keys = sorted(items)
+    random.Random(SEED).shuffle(keys)
+    if stratify:
+        keys = [group[0] for group in _interleave(items, [[key] for key in keys])]
+    limit = WINDOW * shard_size
+    parts, current, total = [], [], 0
+    for key in keys:
+        size = items[key]["size"]
+        if current and total + size > limit:
+            parts.append(current)
+            current, total = [], 0
+        current.append(key)
         total += size
     if current:
         parts.append(current)
@@ -321,43 +517,143 @@ def convert(
     max_errors: int = 100,
     stratify: bool = False,
     pair: bool = False,
+    pair_row=None,
+    data_column: str | None = None,
+    label_column: str | None = None,
+    id_column: str | None = None,
+    pair_data_column: str | None = None,
+    check: str = "full",
     progress=None,
 ) -> ConvertResult:
     """Convert a raw class folder to MDS or Parquet, or Parquet to MDS.
 
     stratify gives every shard about the dataset's class mix. pair keeps files with the same
     name in different class folders (cat/1.png, dog/1.jpg) in the same shard, so shards
-    hold equal numbers of each class. Both need a raw folder.
+    hold equal numbers of each class. pair_row="cat,dog" goes further: each pair becomes one
+    row, the cat file in data and the dog file in pair_data. These need a raw folder.
 
-    progress, if given, is called as progress(parts_done, parts_total). Worker processes are
-    started with "spawn", so a script calling this needs an `if __name__ == "__main__":` guard.
+    Parquet input may be a file, a folder or hf://datasets/<owner>/<name>[/folder]. Parquet
+    with its own column names needs data_column (bytes, or a {bytes, path} struct) and
+    classes; label_column (default "label") holds class names or label numbers, id_column
+    names a column that identifies each row, and every other column is kept as metadata.
+    With pair_data_column and pair_row="cat,dog", each row holds two files: data_column is the
+    cat file and pair_data_column the dog file. stratify works on Parquet input too.
+
+    check="full" decodes every image completely, catching cut-off files; "header" reads only
+    the header, which is much faster.
+
+    Besides the data, every dataset gets a metadata file: one row per source row with its
+    position (mds_index). progress, if given, is called as progress(parts_done, parts_total).
+    Worker processes are started with "spawn", so a script calling this needs an
+    `if __name__ == "__main__":` guard.
     """
-    path, out = Path(input), Path(output)
+    remote = source.is_remote(input)
+    path, out = (input if remote else Path(input)), Path(output)
     if to not in FORMATS:
         raise AuthpackError(f"output format must be mds or parquet: {to!r}")
-    if not path.exists():
-        raise AuthpackError(f"input not found: {path}")
-    inside, outside = out.resolve(), path.resolve()
-    if inside == outside or outside in inside.parents or inside in outside.parents:
-        raise AuthpackError("input and output must not contain each other")
+    if not remote:
+        if not path.exists():
+            raise AuthpackError(f"input not found: {path}")
+        inside, outside = out.resolve(), path.resolve()
+        if inside == outside or outside in inside.parents or inside in outside.parents:
+            raise AuthpackError("input and output must not contain each other")
     if workers is not None and workers < 1:
         raise AuthpackError("workers must be at least 1")
     if max_errors < 0:
         raise AuthpackError("max errors cannot be negative")
     if reserve_memory is not None:
         reserve_memory = parse_size(reserve_memory, minimum=0)
+    if (label_column or id_column or pair_data_column) and not data_column:
+        raise AuthpackError("--label-column, --id-column and --pair-data-column go with --data-column")
+    if check not in CHECKS:
+        raise AuthpackError(f"check must be full or header: {check!r}")
     _check_output(out)
 
     if _is_parquet_input(path):
-        if to != "mds":
-            raise AuthpackError("Parquet input can only be converted to mds")
+        if to != "mds" and not data_column:
+            raise AuthpackError("Parquet written by authpack can only be converted to mds")
         if csv:
             raise AuthpackError("--csv only applies to a raw folder")
-        if stratify or pair:
-            raise AuthpackError("--stratify and --pair only apply to a raw folder")
-        data = _read_parquet(path, classes, modality)
+        if pair:
+            raise AuthpackError(
+                "--pair is for raw folders; for Parquet whose rows hold both files, use "
+                "--pair-data-column with --pair-row"
+            )
+        columns = None
+        if data_column:
+            columns = {"data": data_column, "label": label_column or "label", "id": id_column}
+            if pair_data_column or pair_row:
+                columns.update(_pair_columns(classes, pair_row, pair_data_column, label_column))
+        elif pair_row:
+            raise AuthpackError("--pair-row with Parquet input needs --data-column and --pair-data-column")
+        data = _read_parquet(path, classes, modality, columns, stratify)
+    elif data_column:
+        raise AuthpackError("--data-column is for Parquet input")
     else:
-        data = _read_raw(path, classes, modality, csv)
+        data = _read_raw(path, classes, modality, csv, pair_row)
+    settings = {}
+    if stratify:
+        settings["stratify"] = True
+    if pair:
+        settings["pair"] = True
+    if data.layout == writers.PAIR and data.pair_classes:
+        settings["pair_row"] = list(data.pair_classes)
+    if data.columns:
+        settings["columns"] = data.columns
+    if check != "full":
+        settings["check"] = check
+    data.task["check"] = check
+    if stratify:
+        data.task["stratify"] = True
+    if pair and not pair_row:
+        data.warnings.extend(_pair_warnings(data))
+    return execute(
+        data,
+        out,
+        to=to,
+        shard_size=shard_size,
+        stratify=stratify,
+        pair=pair,
+        resume=resume,
+        workers=workers,
+        reserve_memory=reserve_memory,
+        max_errors=max_errors,
+        progress=progress,
+        settings=settings,
+    )
+
+
+def _pair_columns(classes, pair_row, pair_data_column, label_column) -> dict:
+    if not (pair_row and pair_data_column):
+        raise AuthpackError("--pair-data-column and --pair-row go together")
+    if label_column:
+        raise AuthpackError("with --pair-row each column's class is fixed, so --label-column isn't used")
+    given = source.parse_classes(classes)
+    names = source.parse_classes(pair_row)
+    if len(names) != 2 or set(names) != set(given):
+        raise AuthpackError(
+            f"--pair-row names the class of each column, e.g. {given[0]},{given[-1]}: the same "
+            f"two classes as --classes ({', '.join(given)})"
+        )
+    return {"label": None, "pair_data": pair_data_column, "pair_classes": list(names)}
+
+
+def execute(
+    data: _Input,
+    out: Path,
+    *,
+    to: str,
+    shard_size,
+    stratify: bool,
+    pair: bool,
+    resume: bool,
+    workers,
+    reserve_memory,
+    max_errors: int,
+    progress,
+    settings: dict,
+) -> ConvertResult:
+    """Plan the parts of an input that has been read (or reuse the saved plan), then run them."""
     shard = parse_size(shard_size) if shard_size is not None else SHARD_SIZES[data.modality]
     if len(data.empty) > max_errors:
         raise AuthpackError(f"{len(data.empty)} empty files, more than max errors ({max_errors})")
@@ -369,8 +665,7 @@ def convert(
             "modality": data.modality,
             "shard_size": shard,
             "input": data.kind,
-            **({"stratify": True} if stratify else {}),
-            **({"pair": True} if pair else {}),
+            **settings,
         },
         "files": data.stamps,
         "metadata": data.metadata,
@@ -408,10 +703,11 @@ def convert(
                 )
             parts = saved["parts"]
         else:
-            parts = _plan_parts(data.items, shard, stratify, pair)
+            if data.kind == "parquet":
+                parts = _plan_windows(data.items, shard, stratify)
+            else:
+                parts = _plan_parts(data.items, shard, stratify, pair)
             writers.write_json(plan_file, {**plan, "parts": parts})
-        if pair:
-            data.warnings.extend(_pair_warnings(data))
         return _run(data, out, to, shard, parts, workers, reserve_memory, max_errors, progress)
 
 
@@ -419,11 +715,15 @@ def _run(data, out, to, shard, parts, workers, reserve_memory, max_errors, progr
     state = out / ".authpack"
     (state / "done").mkdir(exist_ok=True)
     (state / "current").mkdir(exist_ok=True)
+    (state / "meta").mkdir(exist_ok=True)
+
+    def meta_file(index: int) -> Path:
+        return state / "meta" / f"{index}.parquet"
 
     finished = {}
     for index in range(len(parts)):
         done = _read_done(state, index)
-        if not done or done["errors"] or not done["part"]:
+        if not done or done["errors"] or not done["part"] or not meta_file(index).exists():
             continue
         if _part_matches_record(out / done["part"], to, len(done["samples"])):
             finished[index] = done
@@ -466,8 +766,11 @@ def _run(data, out, to, shard, parts, workers, reserve_memory, max_errors, progr
             "classes": list(data.classes),
             "modality": data.modality,
             "shard_size": shard,
+            "layout": data.layout,
+            "columns": data.columns,
             "items": [data.items[key] for key in keys],
             "skip": [],
+            **data.task,
         }
         for i, keys in enumerate(parts)
         if i not in finished
@@ -476,6 +779,8 @@ def _run(data, out, to, shard, parts, workers, reserve_memory, max_errors, progr
         from authpack.worker import convert_part
 
         largest = max(item["size"] for item in data.items.values())
+        if data.kind == "parquet":  # a worker holds all the row groups of its part
+            largest = max(sum(data.items[key]["size"] for key in keys) for keys in parts)
         count = runner.resolve_workers(
             workers,
             reserve_memory,
@@ -503,23 +808,38 @@ def _run(data, out, to, shard, parts, workers, reserve_memory, max_errors, progr
 
         written = sum(pq.read_metadata(out / name).num_rows for name in names)
     skipped_rows = len(errors) - len(empty)
-    if written != samples or (data.kind == "raw" and samples + skipped_rows != data.expected):
-        raise AuthpackError(f"count mismatch: expected {data.expected}, wrote {written}")
+    if written != samples or samples + skipped_rows != data.expected:
+        raise AuthpackError(
+            f"count mismatch: expected {data.expected}, wrote {written}, skipped {skipped_rows}"
+        )
+    try:
+        described, notes = metadata.build(
+            out,
+            to,
+            [(finished[i]["part"], meta_file(i)) for i in sorted(finished)],
+            data.extra,
+        )
+    except (OSError, ValueError) as err:
+        raise AuthpackError(f"cannot write {metadata.FILE}: {err}") from err
+    if described != samples:
+        raise AuthpackError(f"{metadata.FILE} lists {described} rows, the data has {samples}")
 
-    warnings = list(data.warnings)
+    warnings = list(data.warnings) + notes
     conflicts = [c for d in finished.values() for c in d["conflicts"]]
     if conflicts:
         warnings.append(
             f"{len(conflicts)} CSV value(s) differ from the file, which wins, e.g. {conflicts[0]}"
         )
-    writers.write_json(
-        state / "complete.json",
-        {
-            "samples": samples,
-            "classes": list(data.classes),
-            "modality": data.modality,
-            "format": to,
-            "errors": errors,
-        },
-    )
+    complete = {
+        "samples": samples,
+        "classes": list(data.classes),
+        "modality": data.modality,
+        "format": to,
+        "errors": errors,
+    }
+    if data.layout == writers.PAIR:
+        complete["layout"] = writers.PAIR
+        if data.pair_classes:
+            complete["pair_classes"] = list(data.pair_classes)
+    writers.write_json(state / "complete.json", complete)
     return ConvertResult(out, samples, data.modality, errors, warnings, classes=data.classes)

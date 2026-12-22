@@ -1,12 +1,14 @@
 # authpack API reference
 
-Version 0.0.1.
+Version 0.0.5.
 
 ## Command line
 
 | Command | What it does |
 |---|---|
-| `authpack convert INPUT OUTPUT` | Raw folder to MDS or Parquet, or Parquet to MDS |
+| `authpack convert INPUT OUTPUT` | Raw folder or Parquet (a file, a folder or `hf://datasets/...`) to MDS or Parquet |
+| `authpack subset DATASET OUT --rows FILE` | Copies chosen rows into a new shuffled dataset, then verifies it |
+| `authpack describe DATASET` | Writes the metadata file of a dataset made by an older authpack |
 | `authpack scan INPUT` | Class counts and problem files; writes nothing |
 | `authpack merge A B ... --out C` | Combines converted datasets into a new one |
 | `authpack merge A B ... --index-only` | Combines MDS datasets without copying them |
@@ -28,15 +30,36 @@ Options of `convert` (`scan` takes `--csv`, `--classes`, which it needs, and `--
 | `--max-errors` | 100 | Stop after this many bad files |
 | `--stratify` | off | Give every shard about the dataset's class mix (raw folder only) |
 | `--pair` | off | Keep same-named files from different class folders (`cat/1.png`, `dog/1.jpg`) in one shard, so each shard holds equal numbers of every class (raw folder only) |
+| `--pair-row` | off | `A,B`: put each pair in one row, the `A` file in `data` and the `B` file in `pair_data`. Raw folder: same-named files. Parquet: with `--pair-data-column` |
+| `--data-column` | none | Parquet with its own columns: the column holding the file |
+| `--label-column` | `label` | Parquet with its own columns: class names or label numbers |
+| `--id-column` | none | Parquet with its own columns: a column that identifies each row |
+| `--pair-data-column` | none | Parquet with its own columns: a second file column, for `--pair-row` |
+| `--check` | `full` | `full` decodes every image, catching cut-off files; `header` reads headers only, much faster |
+
+Options of `verify`:
+
+| Option | Default | Meaning |
+|---|---|---|
+| `--source` | none | CSV, or Parquet file, folder or `hf://`, to compare each row's label with |
+| `--source-key` | `path` | Column matching source rows to dataset rows: `path` matches `source` in the metadata, any other name the column of that name |
+| `--source-label` | `label` | Column of the source holding the class |
+
+Options of `subset`: `--rows` (needed), `--to`, `--shard-size`, `--stratify`, `--resume`, `--workers`.
 
 ## Python
 
 ```python
 authpack.convert(input, output, *, to="mds", csv=None, classes=None, modality=None,
                  shard_size=None, resume=False, workers=None, reserve_memory=None,
-                 max_errors=100, stratify=False, pair=False, progress=None) -> ConvertResult
+                 max_errors=100, stratify=False, pair=False, pair_row=None, data_column=None,
+                 label_column=None, id_column=None, pair_data_column=None, check="full",
+                 progress=None) -> ConvertResult
+authpack.describe(dataset) -> DescribeResult
 authpack.scan(input, *, csv=None, classes=None, modality=None) -> ScanReport
-authpack.verify(output) -> VerifyReport
+authpack.verify(output, *, source_file=None, key="path", label_column="label") -> VerifyReport
+authpack.subset(dataset, output, *, rows, to="mds", shard_size=None, stratify=False,
+                resume=False, workers=None, reserve_memory=None, progress=None) -> SubsetResult
 authpack.merge([a, b, ...], output=None, *, index_only=False) -> MergeResult
 authpack.upload(path, destination, *, resume=False, workers=8, public=False, region=None,
                 progress=None) -> UploadResult
@@ -44,7 +67,9 @@ authpack.upload(path, destination, *, resume=False, workers=8, public=False, reg
 
 - `ConvertResult`: `output`, `samples`, `classes`, `modality`, `errors`, `warnings`, `already_complete`
 - `ScanReport`: `modality`, `counts`, `bad`, `skipped`, `warnings`
-- `VerifyReport`: `ok`, `samples`, `counts`, `problems`
+- `VerifyReport`: `ok`, `samples`, `counts`, `problems`, `checked_against_source`
+- `SubsetResult`: `output`, `samples`, `modality`, `errors`, `warnings`, `already_complete`, `report`
+- `DescribeResult`: `output`, `rows`, `warnings`, `already_described`
 - `MergeResult`: `output`, `samples`, `modality`, `format`, `duplicates`, `warnings`
 - Problems you can fix raise `authpack.AuthpackError`.
 
@@ -113,7 +138,80 @@ Without options, `convert` shuffles files with a fixed seed (42) and fills each 
   kept as groups of their own and reported as a warning; their shards are not perfectly balanced.
 - Shards still fill by bytes, so samples per shard vary. A group larger than `--shard-size` gets a
   shard of its own.
-- Raw folders only. Parquet input stops with an error.
+- `--pair` is for raw folders only. `--stratify` works on Parquet input too (see below).
+
+## Parquet with its own columns
+
+`--data-column` reads Parquet that wasn't written by authpack, from a file, a folder or
+`hf://datasets/<owner>/<name>[/folder or file.parquet]`.
+
+- The data column holds bytes, or a `{bytes, path}` struct. The file type comes from `path` when it
+  has a known extension, otherwise from the bytes.
+- `--classes` is needed. The label column holds class names (any case) or label numbers.
+- Every other column goes into `meta`. Binary columns are not kept, and a warning names them.
+  Dates become ISO text.
+- Files and folders whose names start with `_` or `.` are skipped, as pandas and pyarrow do.
+- Each part reads several row groups (about four shards' worth) chosen at random and shuffles
+  their rows together, so input sorted by class doesn't give one-class shards. With
+  `--stratify`, row groups are dealt so each part's class mix is near the dataset's, and the
+  classes are interleaved inside the part. A worker holds its part's row groups in memory.
+- Rows are counted: a row group that can't be read counts every row towards `--max-errors`.
+- From the Hub, workers read row groups in ranges; nothing is saved to disk. A changed file on the
+  Hub is detected by its hash, so `--resume` stops rather than mixing versions.
+- A row that can't be read is skipped and listed in the metadata with its other columns.
+- Parquet written by authpack converts to MDS without options. Columns added to it later are
+  kept in `meta`, with a warning; where `meta` already has the key, `meta`'s value wins.
+
+## Pair rows
+
+`--pair-row A,B` writes each pair as one row. In a raw folder it pairs files like `--pair` (same
+subfolder and name without extension). In Parquet, a row that already holds both files is read
+with `--data-column` (class `A`) and `--pair-data-column` (class `B`); `--label-column` isn't used,
+and a row missing either file is left out.
+
+| Column | Holds |
+|---|---|
+| `data`, `id`, `sha256`, `ext`, `label`, `label_name`, `meta` | The file of class `A` |
+| `pair_data`, `pair_id`, `pair_sha256`, `pair_ext`, `pair_label`, `pair_label_name`, `pair_meta` | Its partner of class `B` |
+| `modality` | Shared |
+
+- `A,B` must be the two classes of `--classes`, in either order.
+- A file with no partner, or with more than one, is left out with a warning, and listed in the
+  metadata with the reason.
+- `complete.json` records `"layout": "pair"` and `"pair_classes"`. Merge refuses to mix layouts.
+
+## The metadata file
+
+Every dataset gets `_authpack_metadata.parquet`, with one row per source row. Its name starts with `_`, so
+readers of a Parquet dataset folder (pandas, pyarrow) skip it.
+
+| Column | Meaning |
+|---|---|
+| `mds_index` | Position in the dataset (Parquet: row number reading the files in order); empty if left out |
+| `shard` | The shard or Parquet file that holds the row |
+| `source` | Input path, or `<file>:<row>` for Parquet input |
+| `id`, `sha256`, `label`, `label_name`, `ext`, `bytes` | As in the data |
+| `error` | Why the row was left out (broken file, unsupported type, no such file, no partner) |
+| `pair_*` | With `--pair-row`: the same for the partner file |
+| others | Every meta and CSV column. A name that clashes with the columns above gets `meta_` in front, with a warning |
+
+`verify` checks that every position matches the data. `merge` joins the files and renumbers
+positions to match the merged index, for `--index-only` too; a column whose type differs between
+the datasets (a number in one, text in another) is stored as text, with a warning. `subset` gives its copy its own file,
+whose `source` still names the original input. `upload` sends it with the data.
+
+## Subset
+
+```
+authpack subset ./out ./out-small --rows rows.txt
+```
+
+- `rows.txt` holds one `mds_index` or `id` per line; blank lines and a header line are ignored.
+  An id that appears more than once selects every copy.
+- Rows are copied unchanged into a new, shuffled dataset, which is then verified.
+- The dataset needs a metadata file. For one made by an older authpack, run
+  `authpack describe DATASET` first: it reads every row once and writes the file. Its `source`
+  column stays empty, since an older dataset doesn't record where rows came from.
 
 ## Output folder
 
@@ -121,6 +219,7 @@ Without options, `convert` shuffles files with a fixed seed (42) and fills each 
 out/
   index.json                 # MDS only
   part-00000/                # one shard each; Parquet writes part-00000.parquet
+  _authpack_metadata.parquet  # one row per source row
   _errors.jsonl              # only if files were skipped
   .authpack/                 # plan and progress, used by --resume and verify
 ```

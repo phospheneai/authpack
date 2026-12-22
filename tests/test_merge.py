@@ -139,7 +139,7 @@ def test_index_only_copies_nothing(tmp_path):
     result = authpack.merge([a, b], index_only=True)
     assert result.output == data and result.samples == 3
     assert (contents(a), contents(b)) == before
-    assert {p.name for p in data.iterdir()} == {"a", "b", "index.json", ".authpack"}
+    assert {p.name for p in data.iterdir()} == {"a", "b", "index.json", "_authpack_metadata.parquet", ".authpack"}
     assert authpack.verify(data).ok and authpack.verify(a).ok
     merged = StreamingDataset(local=str(data), shuffle=False, batch_size=1)
     assert len({merged[i]["data"] for i in range(merged.num_samples)}) == 3

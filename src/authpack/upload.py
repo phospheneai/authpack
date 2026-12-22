@@ -6,6 +6,7 @@ import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
+from authpack import metadata
 from authpack.errors import AuthpackError
 from authpack.merge import load_dataset
 from authpack.remote import open_remote
@@ -26,6 +27,9 @@ def _plan(path: Path) -> tuple:
     dataset = load_dataset(path)
     state = path / ".authpack"
     body = [file for file, _ in dataset.files] + sorted((state / "done").glob("*.json"))
+    described = metadata.find(path)
+    if described is not None:
+        body.append(described)
     last = [state / "complete.json"]
     if dataset.info["format"] == "mds":
         last.insert(0, path / "index.json")

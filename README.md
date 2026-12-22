@@ -58,8 +58,10 @@ Convert your test set the same way, as its own run.
 | Command | What it does |
 |---|---|
 | `authpack scan INPUT` | Class counts, and broken or skipped files |
-| `authpack convert INPUT OUTPUT` | Raw folder to MDS or Parquet, or Parquet to MDS |
+| `authpack convert INPUT OUTPUT` | Raw folder or Parquet (local or `hf://`) to MDS or Parquet |
 | `authpack verify OUTPUT` | Reads every sample back and checks it |
+| `authpack subset DATASET OUT --rows FILE` | Copies chosen rows into a new dataset |
+| `authpack describe DATASET` | Writes the metadata file of a dataset made by an older authpack |
 | `authpack merge A B --out C` | Combines converted datasets into a new folder |
 | `authpack merge A B --index-only` | Combines MDS datasets without copying them |
 | `authpack upload OUTPUT URL` | Uploads to `s3://`, `r2://`, `gs://` or `hf://` |
@@ -170,9 +172,75 @@ authpack convert ./data ./out --classes cat,dog --pair
   with `dog/1.jpg`: the extension doesn't matter, but the folder below the class folder must.
   Files with no partner are kept, with a warning.
 
-Shards still fill by size, so the number of samples per shard varies. Neither option works on
-Parquet input.
+Shards still fill by size, so the number of samples per shard varies. `--stratify` also works on
+Parquet input, where each part mixes several row groups so shards come close to the dataset's
+mix. `--pair` is for raw folders; for Parquet, see pair rows below.
 [Details](https://github.com/phospheneai/authpack/blob/main/docs/API.md#balancing-classes-across-shards)
+
+## Pair rows
+
+`--pair-row` puts each same-named pair in one row. Name the class of each column, in order:
+
+```
+authpack convert ./data ./out --classes cat,dog --pair-row cat,dog
+```
+
+Each row holds the `cat` file in `data` and its `dog` partner in `pair_data`, each with its own
+`label`, `sha256` and `meta` (`pair_label`, `pair_sha256`, `pair_meta`, ...). Files without exactly
+one partner are left out and listed in the metadata file.
+
+From Parquet whose rows already hold both files, name the two columns and their classes:
+
+```
+authpack convert pairs.parquet ./out --classes cat,dog --data-column one \
+  --pair-data-column two --pair-row cat,dog
+```
+
+## Choose rows: the metadata file and subset
+
+Every dataset gets `_authpack_metadata.parquet`, with one row per source row: its position (`mds_index`),
+`shard`, `source`, `id`, `sha256`, label, and every meta and CSV column as a column of its own.
+Rows that were left out (broken or unsupported files) have an empty `mds_index` and the reason in
+`error`. `merge`, including `--index-only`, joins the files and renumbers the positions.
+
+Pick rows with any tool, then copy them into a new, shuffled dataset that is verified when done:
+
+```python
+import pandas as pd
+m = pd.read_parquet("out/_authpack_metadata.parquet")
+m[(m.label_name == "cat") & (m.year >= "2025")]["mds_index"].dropna().astype(int).to_csv(
+    "rows.txt", index=False, header=False)
+```
+```
+authpack subset ./out ./out-small --rows rows.txt   # positions or ids, one per line
+```
+
+The copy downloads only what it holds, unlike streaming a sparse selection from a big dataset.
+For a dataset made by an older authpack, `authpack describe ./out` writes the metadata file first.
+
+## Parquet with its own columns, and the Hugging Face Hub
+
+```
+authpack convert data.parquet ./out --data-column image --label-column label --classes cat,dog
+authpack convert hf://datasets/owner/name/data ./out --data-column image --classes cat,dog
+```
+
+The data column holds bytes, or a `{bytes, path}` struct as Hugging Face writes images. Labels
+can be class names or numbers. `--id-column` names a column that identifies each row; every
+other column is kept as metadata (binary columns aren't, with a warning). From `hf://`, files
+are read in ranges by the workers, so nothing is saved to disk, and `--resume` works as usual.
+
+Every image is decoded completely, which catches cut-off files and is the slowest step. For a
+dataset you trust, `--check header` reads only headers and is much faster.
+
+## Check labels against the source
+
+```
+authpack verify ./out --source labels.csv                            # matched by path
+authpack verify ./out --source data.parquet --source-key key --source-label label
+```
+
+Each row's label is compared with the source row that has the same key.
 
 ## Merge large datasets without copying
 

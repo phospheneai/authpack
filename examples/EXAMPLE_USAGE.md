@@ -51,6 +51,39 @@ of each class:
 authpack convert ./data ./out --classes cat,dog --pair
 ```
 
+## One row per pair
+
+```
+authpack convert ./data ./out --classes cat,dog --pair-row cat,dog
+```
+
+## Train on chosen rows
+
+```python
+import pandas as pd
+m = pd.read_parquet("out/_authpack_metadata.parquet")
+m[m.label_name == "cat"]["mds_index"].dropna().astype(int).to_csv("rows.txt", index=False, header=False)
+```
+```
+authpack subset ./out ./out-cats --rows rows.txt
+```
+
+## Parquet to MDS
+
+```
+authpack convert data.parquet ./out --data-column image --classes cat,dog --stratify
+authpack convert pairs.parquet ./out --classes cat,dog --data-column one \
+  --pair-data-column two --pair-row cat,dog
+authpack convert data.parquet ./out --data-column image --classes cat,dog --check header  # faster
+```
+
+## Parquet from the Hugging Face Hub
+
+```
+authpack convert hf://datasets/owner/name/data ./out --data-column image --classes cat,dog
+authpack verify ./out --source hf://datasets/owner/name/data --source-key id
+```
+
 ## Combine two datasets
 
 ```
